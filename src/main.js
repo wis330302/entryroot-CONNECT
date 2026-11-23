@@ -5,7 +5,7 @@
   root.__entryHapjakLoaded = true;
 
   const { ErcSync: Sync, ErcEntry, ErcNet: Net, ErcUi, ErcMerge: M } = root;
-  const VERSION = '0.2.6';
+  const VERSION = '0.2.7';
   // 안 될 때 사용자가 "문제 기록 복사"로 붙여 넣을 수 있게 최근 기록을 모아 둔다(작품 내용은 넣지 않음)
   const diagLog = [];
   const remember = line => { diagLog.push(new Date().toTimeString().slice(0, 8) + ' ' + line); if (diagLog.length > 80) diagLog.shift(); };
@@ -104,7 +104,7 @@
         onChange: () => {},
         onApplyError: err => { log('방 작품 반영 실패', err); pauseReason = 'applyError'; render(); askApplyError(); },
         onSuspicious: info => { pauseReason = 'suspicious'; render(); askSuspicious(info); },
-        onMixedForm: () => { pauseReason = 'mixed'; render(); setTimeout(toEditForm, 0); },
+        onMixedForm: () => { pauseReason = 'mixed'; render(); setTimeout(() => toEditForm(false), 0); },
       },
     });
   }
@@ -139,21 +139,23 @@
     if (i == null || !client) return;
     if (i === 0) backToRoom(); else resetAll();
   }
-  // 저장 모양 방에서 플러그인 블록을 처음 놓으면 방 작품을 엔트리루트 평소 모양으로 바꾼다 — 그대로 보내면 한 작품에 두 모양이 섞인다.
-  // 바뀐 방은 엔트리루트를 켠 사람이 방을 연 것과 같은 모양이다
+  // 엔트리루트를 켠 사람이 저장 모양 방에 들어오면(fromJoin) 방 작품을 엔트리루트 평소 모양으로 바꾼다. 받은 모양 그대로 두면 켠 사람 화면에
+  // 플러그인 블록이 함수로 보이고 엔트리루트가 플러그인 블록 놓기를 받지 않는다. 바뀐 방은 켠 사람이 방을 연 것과 같은 모양이다.
+  // 들어올 때 못 바꿨으면 받은 모양 그대로 두고, 그 뒤 플러그인 조각이 새로 생기면(sync의 onMixedForm) 다시 바꿔 본다 — 그대로 보내면 두 모양이 섞인다
   let convertTries = 0;
-  function toEditForm() {
-    if (!client || pauseReason !== 'mixed') { convertTries = 0; return; }
+  function toEditForm(fromJoin = false) {
+    if (!client || (fromJoin ? !adapter.isHoldingSaved() : pauseReason !== 'mixed')) { convertTries = 0; return; }
     const r = adapter.convertSavedForm();
-    if (r === 'later' && ++convertTries < 40) { setTimeout(toEditForm, 500); return; }
+    if (r === 'later' && ++convertTries < 40) { setTimeout(() => toEditForm(fromJoin), 500); return; }
     convertTries = 0;
     if (r === 'done') {
-      pauseReason = null;
+      if (pauseReason === 'mixed') pauseReason = null;
       client.resume();
       render();
-      ui.toast('플러그인 블록을 쓸 수 있게 방 작품을 엔트리루트 편집 모양으로 바꿨어요. 다른 사람 화면도 같이 바뀌어요.', 'info', 8000);
+      ui.toast('엔트리루트 플러그인 블록을 쓸 수 있게 방 작품을 엔트리루트 편집 모양으로 바꿨어요. 다른 사람 화면도 한 번 다시 불러와져요.', 'info', 8000);
       return;
     }
+    if (fromJoin) { ui.toast('방 작품을 엔트리루트 편집 모양으로 바꾸지 못해 저장된 모양 그대로 둬요. 플러그인 블록이 함수로 보여요.', 'warn', 10000); return; }
     askMixedForm();
   }
   async function askMixedForm() {
@@ -227,6 +229,8 @@
       if (adapter.isRunning()) adapter.stopRunning();
       await new Promise(r => setTimeout(r, 100));
     }
+    // 엔트리루트를 켠 화면이 막 열렸으면 전용 블록이 생길 때까지(최대 15초) 기다린다 — 먼저 넣으면 방에 남긴 고른 값이 기본으로 돌아간다
+    for (let i = 0; i < 150 && adapter.flowPending(msg.units); i++) await new Promise(r => setTimeout(r, 100));
     // 기다리는 사이 연결이 끊겼거나 나갔으면 방 작품으로 바꾸지 않는다
     if (S.role !== 'guest' || joined || !conn || !conn.open) return;
     // 큰 작품은 엔트리가 불러오는 동안 화면이 한동안 멈춘다 — 멈추기 전에 알려 두고 한 번 그릴 틈을 준다
@@ -251,7 +255,7 @@
     render();
     ui.toast(rejoined ? '페이지가 새로 열려서 같은 방에 다시 들어왔어요.' : '방에 들어왔어요. 이제 같이 고칠 수 있어요.');
     if (proto < Sync.PROTOCOL) ui.toast('방장 확장이 옛 판이에요. 같이 고칠 수는 있지만, 방장도 GitHub에서 새 판을 받으면 더 안전해요.', 'warn', 9000);
-    if (adapter.isHoldingSaved()) ui.toast('이 방은 저장된 모양 그대로 열린 작품이라, 플러그인 블록이 함수로 보여요. 플러그인 블록을 놓으면 방 작품이 엔트리루트 편집 모양으로 바뀌어요.', 'info', 10000);
+    if (adapter.isHoldingSaved()) setTimeout(() => toEditForm(true), 0);
   }
 
   // ── 방 열기 ──
@@ -335,17 +339,20 @@
     const code = Net.normCode(rawCode);
     if (!/^[a-z0-9]{4}-[a-z0-9]{4}$/.test(code)) { ui.toast('초대 코드 모양이 달라요 (예: abcd-ef23)', 'warn'); return; }
     rejoined = !!opts.rejoin;
+    let overwrite = false;
     if (!rejoined && location.pathname.replace(/\/+$/, '') !== '/ws/new') {
       const go = await ui.ask({
         title: '새 작품 화면에서 참여해요',
         body: '지금 열린 작품에서 참여하면, 방 작품을 저장할 때 이 작품을 덮어쓸 수 있어요.\n새 작품 화면으로 옮겨서 참여합니다.',
-        buttons: [{ label: '새 작품 화면에서 참여', kind: 'main' }, { label: '취소' }],
+        buttons: [{ label: '새 작품 화면에서 참여', kind: 'main' }, { label: '이 작품에서 참여(저장하면 덮어씀)' }, { label: '취소' }],
       });
-      if (go === 0) location.href = '/ws/new#hapjak=' + code;
-      return;
+      if (go === 0) { location.href = '/ws/new#hapjak=' + code; return; }
+      if (go !== 1) return;
+      // 일부러 이 작품을 방 작품으로 덮어쓰려는 경우 — 위 창에서 이미 골랐으니 아래에서 다시 묻지 않는다
+      overwrite = true;
     }
     if (!adapter.ready()) { ui.toast('엔트리 편집기가 아직 준비되지 않았어요.', 'warn'); return; }
-    if (!rejoined && !adapter.isDefaultProject()) {
+    if (!rejoined && !overwrite && !adapter.isDefaultProject()) {
       const ok = await ui.ask({
         title: '방 작품으로 바꿀까요?',
         body: '참여하면 지금 화면의 작품이 방 작품으로 바뀌고, 이 화면에서 만든 것은 사라져요.',

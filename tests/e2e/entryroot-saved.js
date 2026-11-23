@@ -157,30 +157,35 @@ async function verdict(H, off) {
 
     await loadFixture(H);
     // 방을 여는 것만으로도 안 켠 사람 작품이 바뀌면 안 된다
-    const offBefore = hostOn ? null : await screenUnits(H);
     const code = await hostRoom(H);
+    // 켠 사람이 들어오면 곧 방 작품이 바뀌므로 저장본 모양인지는 들어오기 전에 본다
+    const j0 = await room(H);
+    console.log('  방 연 직후:', J(j0));
+    check('시험 조건: 방 조각 모양', hostOn || arg('form', 'saved') === 'edit' ? !j0.erinfo : j0.erinfo, J(j0));
     // 돌아가며 다시 보기로 먼저 끊기면 뒤 순서를 따로 볼 수 없다
     const onlyStep = order !== 'idle' && !hostOn;
     if (onlyStep) await keepTyping(G);
     await joinRoom(G, code, '참가자', 170000);
     await H.waitFor(`__entryHapjak.status().members.length === 2`, 10000, '방장이 참가자를 봄');
-    const j0 = await room(H);
-    console.log('  방 연 직후:', J(j0));
-    check('시험 조건: 방 조각 모양', hostOn || arg('form', 'saved') === 'edit' ? !j0.erinfo : j0.erinfo, J(j0));
-    if (!hostOn || bothOn) {
-      const holding = await G.evalJs('__entryHapjak.status().holding');
-      check(bothOn ? '판이 같은 켠 사람끼리는 받은 모양에 묶이지 않음' : '켠 사람이 받은 모양 그대로 들고 있음', holding === !bothOn, J(holding));
+    if (bothOn) {
+      check('판이 같은 켠 사람끼리는 받은 모양에 묶이지 않음', (await G.evalJs('__entryHapjak.status().holding')) === false);
+    } else if (!hostOn) {
+      // 켠 사람이 들어오면 묻지 않고 방 작품을 엔트리루트 편집 모양으로 바꾼다 — 켠 사람 화면에 플러그인 블록이 보이고 놓을 수 있게
+      const t0 = Date.now();
+      const conv = await G.waitFor(`(() => { const s = __entryHapjak.status(); return s.holding === false && s.client && !s.client.paused && !s.client.sending; })()`, 90000, '켠 사람 화면 바꿈').then(() => true, () => false);
+      const changed = conv && await H.waitFor(`!__entryHapjak.serverUnits()['var:erinfo']`, 60000, '방 작품 바뀜').then(() => true, () => false);
+      console.log(`  들어와서 바꾸기까지 ${Math.round((Date.now() - t0) / 1000)}초`);
+      check('켠 사람이 들어오면 방 작품이 엔트리루트 편집 모양으로 바뀜(받은 모양 놓음·방에 erinfo 없음)', conv && changed, J(await room(H)));
       const held = await verbatimHeld(G);
-      if (held !== null) check('엔트리루트의 받은 그대로 불러오기로 들어옴', held === !bothOn, J(held));
+      if (held !== null) check('엔트리루트가 받은 그대로 불러오기를 놓아줌', held === false, J(held));
+      const asked = (await buttons(G)).filter(t => t.includes('방 작품으로 되돌리기'));
+      check('바꿀 때 묻는 창이 뜨지 않음', !asked.length, J(asked));
+      const live = await G.evalJs(`(() => { const o = Entry.container.getAllObjects().find(x => /"func_ers0g/.test(JSON.stringify(x.script.toJSON()))); return { pluginCalls: o ? 1 : 0, savedCalls: Entry.container.getAllObjects().filter(x => /"func_er[ei][0-9a-z]{3}"/.test(JSON.stringify(x.script.toJSON()))).length }; })()`);
+      check('켠 사람 화면에 저장 모양 함수 호출이 남지 않음', live.savedCalls === 0, J(live));
     }
     await watchRoom(H, A, order === 'idle' || (hostOn && !bothOn) ? idleSec : 6, '들어온 뒤');
     if (!broken(await room(H)) && (!hostOn || bothOn)) await converged(H, G, '켠 사람 화면이 방 작품과 같음', check, 20000);
 
-    if (order === 'idle') {
-      const off = await screenUnits(H);
-      const changed = [...new Set([...Object.keys(off), ...Object.keys(offBefore)])].filter(k => off[k] !== offBefore[k]);
-      check('켠 사람이 들어와도 안 켠 사람 화면 조각이 그대로', !changed.length, J(changed.slice(0, 6)));
-    }
     if (order === 'edit') {
       const oid = await G.evalJs(EDIT('erSvOn'));
       console.log('  켠 사람이 고친 오브젝트:', oid);
@@ -204,43 +209,36 @@ async function verdict(H, off) {
       await sleep(1500);
       const threadsIn = units => { try { return JSON.parse(units['code:' + oid]).length; } catch { return -1; } };
       const th0 = threadsIn(await H.evalJs('__entryHapjak.serverUnits()'));
-      const n0 = await G.evalJs(`Object.keys(Entry.variableContainer.functions_).length`);
-      // 첫 사용 안내창이 꾸러미를 덮으면 끌기가 빗나간다 — 함수가 늘 때까지(엔트리루트가 플러그인을 처음 붙임) 다시 끈다
-      let dropped = false, dropType = null;
+      // 놓은 블록은 꾸러미 함수 호출이다. 꾸러미 칸의 블록(ers0…)과 놓인 블록(ers0g…)은 id 가운데가 달라 꾸러미 머리 4자와 함수 끝 4자로 찾는다
+      const plug = t => { const m = /^func_ers0g?([0-9a-f]{4})[0-9a-z]*([0-9a-z]{4})$/.exec(t || ''); return m && m[1] + '..' + m[2]; };
+      const liveCalls = `Entry.container.getAllObjects().find(o => o.id === ${J(oid)}).script.getBlockList().filter(b => /^func_ers0/.test(b.type)).length`;
+      const FUNCS = `Object.keys(Entry.variableContainer.functions_).length`;
+      const n0 = await G.evalJs(FUNCS);
+      // 첫 사용 안내창이 꾸러미를 덮으면 끌기가 빗나간다 — 그 오브젝트에 놓은 블록이 생길 때까지 다시 끈다(플러그인이 이미 든 작품은 함수가 늘지 않는다)
+      let dropped = false, dropType = null, want = null;
+      const before = await G.evalJs(liveCalls);
       for (let i = 0; i < 3 && !dropped; i++) {
         await closeGuide(G);
+        const peek = await G.evalJs(`(() => { const t = [...document.querySelectorAll('[id^="entryCategoryerplugin_"]')].find(e => e.textContent.includes('물리')); return !!t; })()`);
+        if (!peek) { console.log('  물리 플러그인 카테고리가 안 보임'); await sleep(3000); continue; }
         dropType = await dropPluginBlock(G, '물리', 900, 240).catch(e => { console.log('  플러그인 블록을 못 끎:', e.message.slice(0, 160)); return dropType; });
-        dropped = await G.waitFor(`Object.keys(Entry.variableContainer.functions_).length > ${n0}`, 12000, '플러그인 첫 사용').then(() => true, () => false);
+        want = plug(dropType);
+        if (!want) continue;
+        dropped = await G.waitFor(`${liveCalls} > ${before}`, 12000, '놓은 블록').then(() => true, () => false);
       }
-      check('시험 조건: 플러그인 블록을 실제로 놓음', dropped);
-      // 묻지 않고 방 작품을 엔트리루트 편집 모양으로 바꿔 보낸다(켠 사람이 방을 연 것과 같은 모양)
-      const FUNCS = `Object.keys(Entry.variableContainer.functions_).length`;
+      check('시험 조건: 켠 사람 화면에 플러그인 블록이 실제로 놓임', dropped, J({ dropType }));
       const asked = [];
-      const t0 = Date.now();
-      let switched = false;
-      while (Date.now() - t0 < 60000) {
-        for (const t of await buttons(G)) if (t.includes('방 작품으로 되돌리기') && !asked.includes(t)) asked.push(t);
-        const st = await G.evalJs(`({ holding: __entryHapjak.status().holding, paused: !!(__entryHapjak.status().client || {}).paused })`);
-        const r = await room(H);
-        if (st && !st.holding && !st.paused && r && !r.erinfo) { switched = true; break; }
-        await sleep(1000);
-      }
-      console.log('  플러그인 블록 끌기:', J({ dropped, 함수: [n0, await G.evalJs(FUNCS)], 바꾸는데_초: Math.round((Date.now() - t0) / 1000), 상태: await G.evalJs('__entryHapjak.status().client') }));
+      for (let i = 0; i < 5; i++) { for (const t of await buttons(G)) if (t.includes('방 작품으로 되돌리기') && !asked.includes(t)) asked.push(t); await sleep(1000); }
+      console.log('  플러그인 블록 끌기:', J({ dropped, 함수: [n0, await G.evalJs(FUNCS)], 상태: await G.evalJs('__entryHapjak.status().client') }));
       check('플러그인 블록을 놓아도 묻는 창이 뜨지 않음', !asked.length, J(asked));
-      check('방 작품이 엔트리루트 편집 모양으로 바뀜(켠 사람 받은 모양 놓음·맞추기 안 멈춤·방에 erinfo 없음)', switched, J(await room(H)));
-      const held = await verbatimHeld(G);
-      if (held !== null) check('엔트리루트가 받은 그대로 불러오기를 놓아줌', held === false, J(held));
       await stopTyping(G);
-      await converged(H, G, '바꾼 뒤 켠 사람 화면이 방 작품과 같음', check, 30000);
+      await converged(H, G, '놓은 뒤 켠 사람 화면이 방 작품과 같음', check, 30000);
       const [fh, fg] = [await H.evalJs(FUNCS), await G.evalJs(FUNCS)];
-      check('놓은 플러그인 블록(함수)이 안 켠 사람에게도 감', fh === fg && fg > n0, J({ 안켠: fh, 켠: fg, 처음: n0 }));
-      // 놓은 블록은 꾸러미 함수 호출이다. 꾸러미 칸의 블록(ers0…)과 놓인 블록(ers0g…)은 id 가운데가 달라 꾸러미 머리 4자와 함수 끝 4자로 찾는다.
-      // 묶음 수로는 못 본다: 저장 모양 화면에서는 블록 모양이 달라 같은 자리에 놓아도 위 묶음 끝에 붙을 수 있다
-      const plug = t => { const m = /^func_ers0g?([0-9a-f]{4})[0-9a-z]*([0-9a-z]{4})$/.exec(t || ''); return m && m[1] + '..' + m[2]; };
-      const want = plug(dropType);
+      check('플러그인 함수가 안 켠 사람과 같음', fh === fg, J({ 안켠: fh, 켠: fg, 처음: n0 }));
       const callsIn = units => { const out = []; try { JSON.stringify(JSON.parse(units['code:' + oid]), (k, v) => { if (want && v && typeof v.type === 'string' && plug(v.type) === want) out.push(v.type); return v; }); } catch { /* 조각 없음 */ } return out.length; };
       const [inRoom, inOff] = [callsIn(await H.evalJs('__entryHapjak.serverUnits()')), callsIn(await screenUnits(H))];
-      check('놓은 플러그인 블록이 바꾼 뒤에도 그 오브젝트에 남아 안 켠 사람에게 감', !!want && inRoom >= 1 && inOff >= 1, J({ 놓은블록: dropType, 방: inRoom, 안켠화면: inOff, 묶음: [th0, threadsIn(await H.evalJs('__entryHapjak.serverUnits()'))] }));
+      check('놓은 플러그인 블록이 그 오브젝트에 남아 안 켠 사람에게 감', !!want && inRoom >= 1 && inOff >= 1, J({ 놓은블록: dropType, 방: inRoom, 안켠화면: inOff, 묶음: [th0, threadsIn(await H.evalJs('__entryHapjak.serverUnits()'))] }));
+      check('방 작품이 편집 모양 그대로(erinfo 없음)', !(await room(H)).erinfo, J(await room(H)));
       const onTab = await mine(G);
       check('켠 사람 화면에 없는 함수 호출이 없음', !broken(onTab), J(onTab));
       await G.evalJs(EDIT('erSvConvOn'));
@@ -256,14 +254,16 @@ async function verdict(H, off) {
       await G.evalJs('window.__beforeReopen = true');
       await reloadPage(G);
       let why = '';
-      const back = await G.waitFor(`(() => { ${pressDialog(order === 'reload' ? '예' : '아니요')}; return !!(window.__entryHapjak && __entryHapjak.status().mode === 'room'); })()`, 90000, '새로고침 뒤 다시 들어옴').then(() => true, e => { why = e.message; return false; });
+      const back = await G.waitFor(`(() => { ${pressDialog(order === 'reload' ? '예' : '아니요')}; return !window.__beforeReopen && !!(window.__entryHapjak && __entryHapjak.status().mode === 'room'); })()`, 90000, '새로고침 뒤 다시 들어옴').then(() => true, e => { why = e.message; return false; });
       check('새로고침한 켠 사람이 다시 들어옴', back, why);
       await watchRoom(H, null, 25, '새로고침 뒤');
       console.log('  켠 사람 화면:', J(await mine(G).catch(() => null)));
       if (back) {
-        check('다시 들어온 켠 사람이 받은 모양 그대로 들고 있음', (await G.evalJs('__entryHapjak.status().holding')) === true);
+        // 들어올 때 이미 편집 모양으로 바꾼 방이라 다시 들어와도 받은 모양에 묶이지 않는다
+        check('다시 들어온 켠 사람이 받은 모양에 묶이지 않음', (await G.evalJs('__entryHapjak.status().holding')) === false);
         const held = await verbatimHeld(G);
-        if (held !== null) check('다시 들어올 때도 엔트리루트의 받은 그대로 불러오기를 씀', held === true, J(held));
+        if (held !== null) check('다시 들어올 때 엔트리루트의 받은 그대로 불러오기를 쓰지 않음', held === false, J(held));
+        check('다시 들어온 뒤에도 방 작품이 편집 모양(erinfo 없음)', !(await room(H)).erinfo, J(await room(H)));
         await converged(H, G, '다시 들어온 켠 사람 화면이 방 작품과 같음', check, 20000);
         await G.evalJs(EDIT('erSvBackOn'));
         await H.waitFor(hasThread('erSvBackOn'), 20000, '안 켠 사람이 다시 들어온 켠 사람 블록 받음').then(() => check('다시 들어온 켠 사람의 편집이 안 켠 사람에게 감', true), e => check('다시 들어온 켠 사람의 편집이 안 켠 사람에게 감', false, e.message));
@@ -310,7 +310,8 @@ async function verdict(H, off) {
         await sleep(5000);
       }
       const after = await G.evalJs(`(() => { const p = Entry.exportProject(); return { funcs: p.functions.length, ers0: p.functions.filter(f => /^ers0/.test(f.id)).length, erinfo: p.variables.some(v => v.id === 'erinfo'), objs: p.objects.length, modified: !!(Entry.playground.painter && Entry.playground.painter.file && Entry.playground.painter.file.modified) }; })()`);
-      if (painting) check('그리던 그림이 있으면 나가도 작품을 다시 불러오지 않음', after && after.erinfo && after.modified, J(after));
+      // 들어올 때 편집 모양으로 바꿨으므로 나갈 때 다시 불러올 일이 없다 — 그리던 그림이 남는지만 본다
+      if (painting) check('그리던 그림이 있는 채 나가도 그림이 남음', after && !after.erinfo && after.modified, J(after));
       else check('방을 나간 켠 사람 화면이 평소 모양으로 돌아옴', after && !after.erinfo && after.ers0 > j0.editFuncs, J(after));
       const released = await verbatimHeld(G);
       if (released !== null) check('방을 나가면 엔트리루트가 작품을 놓아줌', released === false, J(released));

@@ -18,6 +18,12 @@ const { results, check } = checker();
 const J = JSON.stringify;
 const liveHasFlow = `JSON.stringify(Entry.playground.object.script.toJSON()).includes('entryroot_flow_')`;
 const roomText = `JSON.stringify(__entryHapjak.serverUnits())`;
+// 방 조각에 전용 블록(종류 이름)이 있는가. 고른 값 칸(erFlow.as)에 든 이름은 블록이 아니라 세지 않는다
+const roomHasFlowBlock = `(u => { let hit = false; const walk = v => { if (hit) return; if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object' && typeof v.type === 'string') { if (v.type.startsWith('entryroot_flow_')) hit = true; walk(v.params); walk(v.statements); } }; for (const [k, s] of Object.entries(u)) if (s && (k.startsWith('code:') || k.startsWith('func:'))) { const t = JSON.parse(s); walk(Array.isArray(t) ? t : t.content); } return hit; })(__entryHapjak.serverUnits())`;
+// 켠 사람 화면에서 그 블록이 고른 값의 전용 블록으로 보이는가
+const liveMode = id => `(() => { for (const o of Entry.container.getAllObjects()) { const b = o.script.findById(${J(id)}); if (b) return /^entryroot_flow_/.test(b.type) ? b.params[b.params.length - 1] : 'native:' + b.type; } return null; })()`;
+const roomMode = id => `(() => { let m = null; for (const [k, s] of Object.entries(__entryHapjak.serverUnits())) if (s && k.startsWith('code:') && s.includes(${J(id)})) JSON.parse(s, (kk, v) => { if (v && v.id === ${J(id)} && v.erFlow) m = v.erFlow.mode; return v; }); return m; })()`;
+const pressDialog = label => `[...document.querySelectorAll('button, a, div, span')].find(el => el.children.length === 0 && el.textContent.trim() === ${J(label)} && el.getBoundingClientRect().width > 0)?.click()`;
 const count = `({ objs: Entry.container.getAllObjects().length, funcs: Object.keys(Entry.variableContainer.functions_ || {}).length, lists: Entry.variableContainer.lists_.length })`;
 const addThread = (id, y) => `(() => { Entry.do('addThread', [{ id: ${J(id)}, type: 'when_run_button_click', x: 900, y: ${y}, params: [null] }, { id: ${J(id + 'm')}, type: 'move_direction', params: [{ id: ${J(id + 'n')}, type: 'number', params: ['5'] }, null] }]); return true; })()`;
 const hasBlock = id => `Entry.container.getAllObjects().some(o => !!o.script.findById(${J(id)}))`;
@@ -48,7 +54,7 @@ async function usePlugin(A, category, x, y) {
     const code = await openRoom(H, G);
     check(swap ? '안 켠 방장의 방에 엔트리루트를 켠 사람이 들어옴' : '엔트리루트를 켠 방장의 방에 안 켠 사람이 들어옴', true);
     if (swap) await A.waitFor(liveHasFlow, 60000, '들어온 뒤 다시 전용 블록').catch(() => {});
-    check('방 작품에 전용 블록이 없음', !(await H.evalJs(`${roomText}.includes('entryroot_flow_')`)));
+    check('방 작품에 전용 블록이 없음', !(await H.evalJs(roomHasFlowBlock)));
     const same = (label, ms) => converged(H, G, label, check, ms);
     await same('들어온 뒤 같은 작품', 30000);
 
@@ -78,10 +84,36 @@ async function usePlugin(A, category, x, y) {
     await usePlugin(A, '시간', 900, 480);
     await sleep(3000);
     await same('시간 플러그인 블록을 쓴 뒤 같은 작품', 60000);
-    const picked = await A.evalJs(`(() => { for (const b of Entry.playground.object.script.getBlockList()) { if (!/^entryroot_flow_/.test(b.type) || !b.view) continue; const f = (b.view._contents || []).find(c => c && typeof c.getValue === 'function' && c.getValue() === 'default'); if (!f) continue; const opts = typeof f._menuGenerator === 'function' ? f._menuGenerator() : (f._contents && f._contents.options) || f.options || []; const other = (opts || []).map(o => o[1]).find(v => v !== 'default'); if (!other) continue; Entry.do('setFieldValue', f.pointer(), other); return other; } return null; })()`);
+    const picked = await A.evalJs(`(() => { for (const b of Entry.playground.object.script.getBlockList()) { if (!/^entryroot_flow_/.test(b.type) || !b.view) continue; const f = (b.view._contents || []).find(c => c && typeof c.getValue === 'function' && c.getValue() === 'default'); if (!f) continue; const opts = typeof f._menuGenerator === 'function' ? f._menuGenerator() : (f._contents && f._contents.options) || f.options || []; const other = (opts || []).map(o => o[1]).find(v => v !== 'default'); if (!other) continue; Entry.do('setFieldValue', f.pointer(), other); window.__pickedId = b.id; return other; } return null; })()`);
     check('기본이 아닌 값을 고를 수 있는 블록이 있음(시험 조건)', !!picked, String(picked));
+    const pid = await A.evalJs('window.__pickedId');
     await sleep(2500);
-    check('기본이 아닌 값을 골라도 방 작품에 전용 블록이 없음', !(await H.evalJs(`${roomText}.includes('entryroot_flow_')`)));
+    check('기본이 아닌 값을 골라도 방 작품에 전용 블록이 없음', !(await H.evalJs(roomHasFlowBlock)));
+    check('고른 값이 방 작품에 남음(안 켠 사람 엔트리는 모르는 칸이라 무시)', (await H.evalJs(roomMode(pid))) === picked, J(await H.evalJs(roomMode(pid))));
+    // 안 켠 사람이 그 블록의 값(반복 횟수 등)을 고쳐도 켠 사람의 고른 값은 남는다
+    await B.evalJs(`(() => { for (const o of Entry.container.getAllObjects()) { const b = o.script.findById(${J(pid)}); if (!b) continue; Entry.container.selectObject(o.id); return true; } return false; })()`);
+    await sleep(1500);
+    const editedOff = await B.evalJs(`(() => { const b = Entry.playground.object.script.findById(${J(pid)}); const nb = b && b.params.find(p => p instanceof Entry.Block && p.type === 'number'); if (!nb || !nb.view) return null; const f = nb.view._contents.find(c => c && typeof c.pointer === 'function'); Entry.do('setFieldValue', f.pointer(), '33'); return nb.id; })()`);
+    check('시험 조건: 안 켠 사람이 그 블록의 값을 고침', !!editedOff);
+    if (editedOff) await A.waitFor(`(() => { for (const o of Entry.container.getAllObjects()) { const b = o.script.findById(${J(editedOff)}); if (b) return String(b.params[0]) === '33'; } return false; })()`, 20000, 'A가 B의 값 변경 받음').catch(() => {});
+    await sleep(2000);
+    check('안 켠 사람이 그 묶음을 고쳐도 켠 사람 화면의 고른 값이 남음', (await A.evalJs(liveMode(pid))) === picked, J(await A.evalJs(liveMode(pid))));
+    check('안 켠 사람이 그 묶음을 고친 뒤에도 방 작품에 고른 값이 남음', (await H.evalJs(roomMode(pid))) === picked, J(await H.evalJs(roomMode(pid))));
+    await same('안 켠 사람이 고른 값 블록을 고친 뒤 같은 작품', 30000);
+    if (swap) {
+      // 켠 참가자가 새로고침해 같은 방에 다시 들어와도 고른 값이 남는다(사용자가 겪은 것: 다시 들어오면 기본으로 돌아감)
+      // 새로고침 전 페이지도 방 안이라, 새 페이지인지 표시로 가린다
+      await A.evalJs('window.__oldPage = true');
+      await A.send('Page.reload', {});
+      for (let i = 0; i < 15; i++) { const r = await A.send('Page.handleJavaScriptDialog', { accept: true }); if (!r.error) break; await sleep(200); }
+      const back = await A.waitFor(`(() => { ${pressDialog('예')}; return !window.__oldPage && !!(window.__entryHapjak && __entryHapjak.status().mode === 'room'); })()`, 90000, '켠 사람 다시 들어옴').then(() => true, () => false);
+      check('켠 참가자가 새로고침하면 같은 방에 다시 들어옴', back);
+      await A.waitFor(liveMode(pid), 30000, '그 블록이 화면에 있음').catch(() => {});
+      await sleep(8000);
+      check('다시 들어온 켠 사람 화면에 고른 값이 남음', (await A.evalJs(liveMode(pid))) === picked, J(await A.evalJs(liveMode(pid))));
+      check('다시 들어온 켠 사람 화면에 플러그인 블록이 그대로(받은 모양에 묶이지 않음)', (await A.evalJs('__entryHapjak.status().holding')) === false);
+      await same('다시 들어온 뒤 같은 작품', 30000);
+    }
     const st2 = await B.evalJs('__entryHapjak.status().client');
     check('기본이 아닌 값을 골라도 안 켠 사람이 멈추지 않음', st2 && !st2.paused, J(st2));
     await same('기본이 아닌 값을 고른 뒤 같은 작품', 30000);

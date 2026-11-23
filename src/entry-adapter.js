@@ -22,6 +22,24 @@
     const threadCache = new Map();
     const threadCacheFor = () => { if (threadCache.size > 50000) threadCache.clear(); return threadCache; };
     let globalsCache = null;
+    // 엔트리루트 전용 블록(흐름 선택)이 이 화면에 있는가 — 방에 남긴 고른 값을 되살릴지 정한다
+    const flowCan = t => { try { const b = E().block; return !!(b && b[t]); } catch { return false; } };
+    // 고른 값 칸이 든 방 조각(code:·func:). 그 전용 블록이 없는 화면에서 읽은 조각에 다시 붙인다(merge.reattachCode)
+    const roomFlow = new Map();
+    const noteRoom = (k, v) => { if (!k.startsWith('code:') && !k.startsWith('func:')) return; if (typeof v === 'string' && v.includes('"erFlow"')) roomFlow.set(k, v); else roomFlow.delete(k); };
+    const withFlow = (c, field, k, reattach) => {
+      const room = roomFlow.get(k);
+      if (!room) return c[field];
+      if (c.flowRoom !== room) { c.flowRoom = room; c.flowOut = reattach(c[field], room, flowCan); }
+      return c.flowOut;
+    };
+    // 페이지가 막 열린 켠 사람 화면은 엔트리루트가 전용 블록을 아직 안 만들었을 수 있다. 그때 방 작품을 넣으면 고른 값을 순정 블록으로 넣고,
+    // 곧 엔트리루트가 그 블록을 기본 값 전용 블록으로 바꿔 고른 값이 사라진다(다시 들어오면 기본으로 돌아감). 그 사이엔 기다린다
+    const flowPending = units => {
+      if (!artifactCompiler()) return false;
+      if (!Object.values(units || {}).some(v => typeof v === 'string' && v.includes('"erFlow"'))) return false;
+      try { return !Object.keys(E().block || {}).some(t => t.startsWith('entryroot_flow_')); } catch { return false; }
+    };
     const dirtyObjs = new Set(), dirtyFuncs = new Set();
     // 함수는 큰 작품에서 수 MB라, 함수 쪽 신호가 있을 때만(또는 처음 한 번) 전부 읽는다
     let allDirty = true, globalsDirty = true, funcsAllDirty = true;
@@ -290,13 +308,22 @@
       try { ai.banBlocks(); ai.destroy(); } catch (err) { log('앞 작품 모델 정리 실패', err); }
     }
 
+    // 오브젝트 순서는 장면별로 묶어 읽는다. 엔트리는 작품을 불러올 때 장면 순서대로 묶는데(장면 안 순서는 그대로), 엔트리루트는 새 시스템
+    // 오브젝트를 목록 맨 끝에 붙인다 — 그대로 읽으면 같은 작품인데 사람마다 순서 조각이 달라진다
+    function byScene(ids, sceneOf) {
+      let order = [];
+      try { order = E().scene.getScenes().map(sc => String(sc.id)); } catch { /* 장면 목록 없음 */ }
+      const rank = new Map(order.map((id, i) => [id, i]));
+      const r = id => (rank.has(sceneOf.get(id)) ? rank.get(sceneOf.get(id)) : order.length);
+      return ids.map((id, i) => [id, i]).sort((a, b) => r(a[0]) - r(b[0]) || a[1] - b[1]).map(x => x[0]);
+    }
     function exportUnits() {
       if (!canRead()) return null;
       try { flushLazyPositions(); } catch (err) { log('flush positions', err); }
       const e = E();
       const units = {};
       const ids = [], fids = [];
-      const seen = new Set();
+      const seen = new Set(), sceneOf = new Map();
       try {
         const objs = e.container.getAllObjects();
         // 엔트리 내보내기도 오브젝트가 하나도 없으면 실패로 돌려준다(비워진 화면을 "모두 지움"으로 보내지 않게)
@@ -305,7 +332,7 @@
         for (const o of objs) {
           const id = String(o.id);
           if (seen.has(id)) continue;
-          seen.add(id); ids.push(id);
+          seen.add(id); ids.push(id); sceneOf.set(id, o.scene && o.scene.id != null ? String(o.scene.id) : '');
           watchCode(o.script, () => dirtyObjs.add(id));
           const offKey = offKeyOf('obj:' + id);
           let c = objCache.get(id);
@@ -320,7 +347,7 @@
             } else c.scriptRef = o.script;
           }
           units['obj:' + id] = c.obj;
-          units['code:' + id] = c.code;
+          units['code:' + id] = withFlow(c, 'code', 'code:' + id, M.reattachCode);
         }
         for (const id of [...objCache.keys()]) if (!seen.has(id)) objCache.delete(id);
 
@@ -336,7 +363,7 @@
             c = { offKey, contentRef: f.content, unit: M.funcUnit(funcJSON(f), offsets.get('func:' + fid)) };
             funcCache.set(fid, c);
           }
-          units['func:' + fid] = c.unit;
+          units['func:' + fid] = withFlow(c, 'unit', 'func:' + fid, M.reattachFunc);
         }
         const fset = new Set(fids);
         for (const fid of [...funcCache.keys()]) if (!fset.has(fid)) funcCache.delete(fid);
@@ -351,7 +378,7 @@
         }
       } catch (err) { log('export', err); return null; }
       Object.assign(units, globalsCache.units);
-      units.objOrder = M.stable(ids);
+      units.objOrder = M.stable(byScene(ids, sceneOf));
       units.funcOrder = M.stable(fids);
       dirtyObjs.clear(); dirtyFuncs.clear();
       allDirty = false; globalsDirty = false; funcsAllDirty = false;
@@ -544,7 +571,7 @@
       newT.forEach((th, i) => {
         const k = newKeys[i];
         if (oldStr.has(k) && !changed.has(k)) return;
-        const t = code.createThread(JSON.parse(JSON.stringify(M.decanonThreads([th], off)[0])), i);
+        const t = code.createThread(JSON.parse(JSON.stringify(M.decanonThreads([th], off, flowCan)[0])), i);
         if (board && t && !t.view) t.createView(board);
       });
       return true;
@@ -575,7 +602,7 @@
         try { patched = onBoard ? run() : withOwnGroups(obj.script, run); } catch (err) { log('patch threads', err); patched = false; }
       }
       if (!patched) {
-        const threads = M.decanonThreads(JSON.parse(v), off);
+        const threads = M.decanonThreads(JSON.parse(v), off, flowCan);
         const old = obj.script;
         const nc = new (E().Code)(threads, obj);
         obj.script = nc;
@@ -659,7 +686,7 @@
         if (v == null) {
           if (old) { try { old.destroy(); } catch (err) { log('func destroy', err); } delete fns[id]; }
         } else {
-          const json = M.decanonFunc(JSON.parse(v), offsets.get('func:' + id));
+          const json = M.decanonFunc(JSON.parse(v), offsets.get('func:' + id), flowCan);
           const nf = new (E().Func)(json);
           nf.generateBlock();
           fns[id] = nf;
@@ -918,8 +945,8 @@
       const view = captureView();
       const pid = e.projectId;
       let prev = null;
-      try { prev = current ? M.unitsToProject(current, k => offsets.get(k)) : e.exportProject(); } catch (err) { log('되돌릴 작품을 못 읽음', err); }
-      const project = M.unitsToProject(units, k => offsets.get(k));
+      try { prev = current ? M.unitsToProject(current, k => offsets.get(k), flowCan) : e.exportProject(); } catch (err) { log('되돌릴 작품을 못 읽음', err); }
+      const project = M.unitsToProject(units, k => offsets.get(k), flowCan);
       if (pid) project._id = pid;
       const want = idLists(project);
       // 나갈 때 평소 모양으로 돌리지 못한 표시가 다음 방으로 이어지지 않게 한다
@@ -940,6 +967,9 @@
       } finally { applying = false; }
       if (pid !== undefined) e.projectId = pid;
       if (failure) { markAll(); funcsAllDirty = true; } else {
+        roomFlow.clear();
+        for (const k of Object.keys(units)) noteRoom(k, units[k]);
+        if (roomFlow.size) log('고른 값 칸이 든 조각 ' + roomFlow.size + '개를 불러옴 · 이 화면 전용 블록 ' + (flowPending(units) ? '없음' : '있거나 엔트리루트 없음'));
         primeFrom(units);
         try { pinVarPositions(Object.keys(units).filter(k => k.startsWith('var:') && units[k] != null).map(k => JSON.parse(units[k]))); } catch (err) { log('pin vars', err); }
       }
@@ -963,7 +993,7 @@
     // rebase(fresh, partly): 덮어쓰기 직전에 다시 읽은 조각을 넘긴다(못 읽었으면 null). partly면 toApply 일부가 이미 화면에 들어간 뒤다
     function apply(toApply, current, prevOf, rebase) {
       // 캐시는 명령을 거치지 않은 변경을 모른다 — 덮어쓸 조각은 지금 값으로 다시 본다
-      for (const k of Object.keys(toApply)) markStale(k);
+      for (const k of Object.keys(toApply)) { markStale(k); noteRoom(k, toApply[k]); }
       const now = settled(exportUnits(), current);
       rebase(now, false);
       if (!now || !Object.keys(toApply).length) return false;
@@ -1027,7 +1057,7 @@
 
     return {
       ready, ensureHooks, exportUnits, cleanLocal, isSafe, apply, loadAll: (units, opts) => loadUnits(units, null, opts), where, objectName, objectIds, isDefaultProject,
-      isHoldingSaved: () => holdingSaved, releaseSavedForm, convertSavedForm,
+      isHoldingSaved: () => holdingSaved, releaseSavedForm, convertSavedForm, flowPending,
       isRunning, stopRunning, isBusy: () => pointerDown || applying, markAllDirty: markAll, scanSome,
       _offsets: offsets,
     };

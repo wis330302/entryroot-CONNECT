@@ -193,9 +193,50 @@ test('엔트리루트가 화면에서만 쓰는 흐름 블록은 조각에 저�
   // 값 칸 안에 든 흐름 블록과, 이름만 비슷한 사용자 글자는 구분한다
   const inParam = [[head, nat('move_direction', [flow('calc_basic', [num('n3')]), null])]];
   assert.ok(!code(inParam).includes('entryroot_flow_'));
-  // 기본이 아닌 값(시간 속도 등)을 고른 블록도 순정으로 보낸다 — 그대로 보내면 받는 쪽 엔트리가 모르는 블록에서 멈춘다
+  // 기본이 아닌 값(시간 속도 등)을 고른 블록은 순정 블록에 고른 값을 칸으로 붙여 보낸다 — 전용 블록 그대로 보내면 받는 쪽 엔트리가 모르는 블록에서 멈춘다
+  const flowType = `entryroot_flow_${hex}_repeat_basic`;
   const scaled = [[head, { ...flow('repeat_basic', [num('n1'), null]), params: [num('n1'), null, 'scaled'] }]];
-  assert.equal(code(scaled), code([[head, nat('repeat_basic', [num('n1'), null])]]));
+  const blockTypes = s => { const out = []; const walk = v => { if (Array.isArray(v)) v.forEach(walk); else if (v && typeof v === 'object' && typeof v.type === 'string') { out.push(v.type); walk(v.params); walk(v.statements); } }; walk(JSON.parse(s)); return out; };
+  assert.ok(!blockTypes(code(scaled)).some(t => t.startsWith('entryroot_flow_')), '방 조각에 전용 블록이 있으면 안 됨');
+  assert.equal(code(scaled), code([[head, nat('repeat_basic', [num('n1'), null], { erFlow: { as: flowType, mode: 'scaled' } })]]));
   const text = [[head, nat('dialog', [{ id: 't', type: 'text', params: ['entryroot_flow_글자'], statements: [] }, null])]];
   assert.equal(code(text), M.stable(JSON.parse(JSON.stringify(text))));
+});
+
+test('고른 값 칸: 그 전용 블록이 있는 화면은 되살리고, 없는 화면은 순정으로 넣고 읽을 때 방의 값을 다시 붙인다', () => {
+  const hex = 'cd'.repeat(12), as = `entryroot_flow_${hex}_repeat_basic`;
+  const num = id => ({ id, type: 'number', params: [10], statements: [] });
+  const head = { id: 'h', type: 'when_run_button_click', x: 5, y: 6, params: [null], statements: [] };
+  const roomBlock = (n = 'n1', extra = {}) => ({ id: 'r1', type: 'repeat_basic', params: [num(n), null], statements: [[]], erFlow: { as, mode: 'scaled' }, ...extra });
+  const room = [[head, roomBlock()]];
+  const roomCode = M.stable(room);
+  // 전용 블록이 있는 화면: 받은 조각을 고른 값의 전용 블록으로 되살린다
+  const raised = M.decanonThreads(room, null, t => t === as);
+  assert.equal(raised[0][1].type, as);
+  assert.deepEqual(raised[0][1].params.slice(-1), ['scaled']);
+  assert.ok(!('erFlow' in raised[0][1]));
+  // 되살린 화면을 다시 읽으면 방 조각과 같다
+  assert.equal(M.objectUnits({ id: 'o', script: JSON.stringify(raised) }).code, roomCode);
+  // 판이 다른 전용 블록(이름이 다름)이나 엔트리루트가 없는 화면: 칸을 뺀 순정 블록으로 넣는다
+  for (const can of [undefined, () => false, t => t === 'entryroot_flow_' + 'ef'.repeat(12) + '_repeat_basic']) {
+    const plain = M.decanonThreads(room, null, can);
+    assert.equal(plain[0][1].type, 'repeat_basic');
+    assert.ok(!('erFlow' in plain[0][1]));
+  }
+  assert.ok(!M.unitsToProject({ 'obj:o': '{"id":"o"}', 'code:o': roomCode, objOrder: '["o"]' }).objects[0].script.includes('erFlow'));
+  // 그 화면에서 읽은 조각(고른 값 빠짐)에 방 값을 다시 붙인다 — 남이 반복 횟수를 고쳐도 고른 값은 남는다
+  const readPlain = M.objectUnits({ id: 'o', script: JSON.stringify([[head, { ...roomBlock('n9'), erFlow: undefined }]]) }).code;
+  assert.ok(!readPlain.includes('erFlow'));
+  assert.equal(M.reattachCode(readPlain, roomCode), M.stable([[head, roomBlock('n9')]]));
+  // 지운 블록·종류가 바뀐 블록에는 붙이지 않는다
+  assert.equal(M.reattachCode(M.stable([[head]]), roomCode), M.stable([[head]]));
+  const other = M.stable([[head, { id: 'r1', type: 'repeat_inf', params: [null], statements: [[]] }]]);
+  assert.equal(M.reattachCode(other, roomCode), other);
+  // 전용 블록이 있는 화면은 화면의 값이 맞다(고른 사람이 기본으로 되돌린 것을 방 값으로 덮으면 안 됨)
+  const backToDefault = M.stable([[head, { ...roomBlock(), erFlow: undefined }]]);
+  assert.equal(M.reattachCode(backToDefault, roomCode, t => t === as), backToDefault);
+  // 함수 조각도 같다
+  const fn = c => JSON.stringify({ id: 'f', type: 'normal', content: c });
+  assert.equal(M.reattachFunc(fn([[head, { ...roomBlock(), erFlow: undefined }]]), fn(room)), fn(room));
+  assert.equal(JSON.parse(M.decanonFunc(JSON.parse(fn(room)), null, t => t === as).content)[0][1].type, as);
 });

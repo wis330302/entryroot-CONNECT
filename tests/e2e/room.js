@@ -27,15 +27,21 @@ const STRIP = `(u => { const o = {}; for (const [k, v] of Object.entries(u || {}
 async function units(c, server = false) { return c.evalJs(`${STRIP}(__entryHapjak.${server ? 'serverUnits' : 'exportUnits'}())`); }
 async function converged(A, B, label, check, ms = 20000) {
   const t0 = Date.now();
-  let diff = [], metaDiff = '';
+  let diff = [], metaDiff = '', orderDiff = '';
   while (Date.now() - t0 < ms) {
     const [ua, ub, us] = await Promise.all([units(A), units(B), units(A, true)]);
     diff = [];
+    orderDiff = '';
     if (ua && ub && us) {
       for (const k of new Set([...Object.keys(ua), ...Object.keys(ub), ...Object.keys(us)])) {
         if (ua[k] !== us[k] || ub[k] !== us[k]) diff.push(k);
       }
       if (!diff.length) { check(label, true, `${Math.round((Date.now() - t0) / 100) / 10}초`); return true; }
+      // 순서 조각이 다르면 누가 어떻게 다른지(앞 4자) 보여 준다
+      for (const k of diff.filter(k => /Order$/.test(k))) {
+        const show = u => { try { return JSON.parse(u[k]).map(x => String(x).slice(0, 4)).join(' '); } catch { return String(u[k]); } };
+        orderDiff += ` · ${k} 방[${show(us)}] ${A.name}[${ua[k] === us[k] ? '같음' : show(ua)}] ${B.name}[${ub[k] === us[k] ? '같음' : show(ub)}]`;
+      }
       if (diff.includes('meta')) {
         const [ma, mb, ms2] = [ua, ub, us].map(u => JSON.parse(u.meta || '{}'));
         const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
@@ -44,7 +50,7 @@ async function converged(A, B, label, check, ms = 20000) {
     }
     await sleep(300);
   }
-  check(label, false, '다른 조각: ' + diff.slice(0, 8).join(', ') + metaDiff);
+  check(label, false, '다른 조각: ' + diff.slice(0, 8).join(', ') + metaDiff + orderDiff);
   return false;
 }
 const hasBlock = (id) => `JSON.stringify(Entry.exportProject().objects).includes(${JSON.stringify(id)})`;

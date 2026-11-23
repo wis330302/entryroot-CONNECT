@@ -457,6 +457,9 @@ test('같은 작품인지는 사람이 만든 오브젝트로 본다: 엔트리�
   assert.equal(at({ objIds: ['o1', 'ers0oaaaa0000', 'ers0obbbb0000'] }), null, '사람이 만든 오브젝트가 빠짐');
   assert.equal(at({ objIds: ['ers0oaaaa0000', 'ers0obbbb0000'] }), null, '사람이 만든 오브젝트가 아직 안 들어옴');
   assert.equal(at({ objIds: ['ers0oaaaa0000'] }, { ...mark, objs: ['ers0oaaaa0000'] }), null, '시스템 오브젝트뿐이면 같은 작품인지 알 수 없다');
+  // 엔트리루트는 저장할 때 장면마다 '화면 갱신' 글상자(erfp+장면 id)를 넣는다 — 처음 저장한 작품을 다시 열면 방 작품에 없는 오브젝트가 생긴다
+  assert.ok(at({ path: '/ws/p123', objIds: ['erfp7dwq', 'o1', 'o2', 'ers0oaaaa0000'] }), '저장할 때 생긴 화면 갱신 글상자');
+  assert.equal(at({ path: '/ws/p123', objIds: ['erfp7dwq', 'o1', 'x9'] }), null, '화면 갱신 글상자를 빼도 사람이 만든 오브젝트가 다르면 다른 작품');
 });
 
 test('판이 다른 참가자: 맞는 옛 규칙은 받고, 엔트리루트 작품·너무 옛 판·새 판은 까닭과 함께 거절', () => {

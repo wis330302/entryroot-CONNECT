@@ -35,7 +35,10 @@ const MUTANTS = [
   ['dropped-notify', 'src/sync.js', 'if (dropped.length && this.hooks.onConflict) this.hooks.onConflict(dropped);', '', '남이 지운 오브젝트에 한 안 보낸 편집이 알림 없이 사라짐', 'unit'],
   ['rejoin', 'src/main.js', '\n  tryRejoin();', '', '참가자가 저장해 페이지가 새로 열리면 방에서 나가짐', 'rejoin'],
   ['flow-lower', 'src/merge.js', "const portableThreads = (threads, source) => (typeof source !== 'string' || source.includes(FLOW_MARK) ? lowerFlow(threads) : threads);", 'const portableThreads = threads => threads;', '엔트리루트 전용 블록이 방에 그대로 가서 안 켠 사람이 못 들어오고 멈춤', 'merge'],
-  ['flow-scaled', 'src/merge.js', "typeof v.params[v.params.length - 1] === 'string'", "v.params[v.params.length - 1] === 'default'", '기본이 아닌 값을 고른 전용 블록이 방에 그대로 가서 안 켠 사람이 멈춤', 'merge'],
+  ['flow-scaled', 'src/merge.js', "typeof b.params[b.params.length - 1] !== 'string'", "b.params[b.params.length - 1] !== 'default'", '기본이 아닌 값을 고른 전용 블록이 방에 그대로 가서 안 켠 사람이 멈춤', 'merge'],
+  ['flow-keep', 'src/merge.js', "if (mode !== 'default') out[FLOW_KEEP] = { as: b.type, mode };", '', '고른 값(시간 속도 등)이 방에 안 남아 다시 들어오면 기본으로 돌아감', 'merge'],
+  ['flow-raise', 'src/merge.js', "if (!k || !can || flowNative(k.as) !== b.type || !can(k.as)) return rest;", 'return rest;', '켠 사람이 받은 블록이 고른 값 없이 순정으로 들어감', 'merge'],
+  ['flow-reattach', 'src/merge.js', "return r === t ? unit : stable(r);", 'return unit;', '안 켠 사람이 그 묶음을 고치면 고른 값이 지워짐', 'merge'],
 ];
 // 시험 이름 → 그 시험을 돌리는 인자(e2e는 --ext 돌연변이 폴더를 붙인다. 엔트리 없는 시험은 돌연변이 폴더 안에서 돈다)
 const TESTS = {

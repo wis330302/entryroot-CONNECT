@@ -15,11 +15,13 @@ async function launch({ ext, name = 'chrome', log = console.log, viewport = { wi
   const waiting = new Map();
   const consoleLines = [];
   const exceptions = [];
+  const listeners = [];
   chrome.stdio[4].on('data', d => {
     buf += d;
     let k;
     while ((k = buf.indexOf('\0')) >= 0) {
       const m = JSON.parse(buf.slice(0, k)); buf = buf.slice(k + 1);
+      if (m.method) for (const l of listeners) if (l.method === m.method && l.sess === m.sessionId) l.fn(m.params);
       if (m.id && waiting.has(m.id)) { waiting.get(m.id)(m); waiting.delete(m.id); }
       else if (m.method === 'Runtime.consoleAPICalled') {
         const text = m.params.args.map(a => a.value ?? a.description).join(' ');
@@ -52,6 +54,7 @@ async function launch({ ext, name = 'chrome', log = console.log, viewport = { wi
       { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra }, sess);
     return {
       name: pageName, evalJs, send: (m, p) => send(m, p, sess), consoleLines, exceptions,
+      on(method, fn) { listeners.push({ method, sess, fn }); },
       async click(x, y) { await mouse('mouseMoved', x, y, { buttons: 0 }); await mouse('mousePressed', x, y); await sleep(30); await mouse('mouseReleased', x, y); },
       async drag(x1, y1, x2, y2, steps = 12) {
         await mouse('mouseMoved', x1, y1, { buttons: 0 }); await mouse('mousePressed', x1, y1);

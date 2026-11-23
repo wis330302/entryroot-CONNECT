@@ -47,7 +47,9 @@
       return [{ ...f, x: round2(f.x - ox), y: round2(f.y - oy) }, ...th.slice(1)];
     });
   }
-  function decanonThreads(threads, off) {
+  // can(전용 블록 이름): 이 화면에 그 전용 블록이 있는가 — 있으면 방에 남긴 고른 값으로 되살리고, 없으면 순정 블록으로 넣는다
+  function decanonThreads(threads, off, can) {
+    threads = raiseFlow(threads, can);
     const [ox, oy] = off || [0, 0];
     if (!ox && !oy) return threads;
     return threads.map(th => {
@@ -67,23 +69,79 @@
   // 엔트리루트는 순정 블록을 화면에서만 전용 블록(entryroot_flow_<hex>_<순정 이름>)으로 바꿔 보여 주고 저장할 때 되돌린다.
   // 편집기를 직접 읽으면 전용 블록이 그대로 나오는데, 엔트리루트가 없는 사람의 엔트리는 모르는 블록에서 불러오기가 끊긴다.
   // "기본"(맨 끝 값 default)은 순정 블록과 동작이 같으므로 저장본과 같은 모양으로 되돌린다.
-  // 다른 값(시간 속도 등)도 맨 끝 칸만 빼고 순정으로 보낸다 — 고른 사람의 화면에는 그대로 남고, 다른 사람에게는 기본처럼 보인다
+  // 다른 값(시간 속도 등)은 순정 블록에 고른 값을 칸(erFlow)으로 붙여 보낸다. 엔트리는 블록의 모르는 칸을 무시하므로 안 켠 사람에게는 기본처럼
+  // 보이고, 그 전용 블록이 있는 화면은 방에서 받을 때 고른 값으로 되살린다 — 다시 들어오거나 남이 그 묶음을 고쳐도 고른 값이 남는다
   const FLOW_MARK = 'entryroot_flow_';
   const FLOW_TYPE = /^entryroot_flow_[0-9a-f]{24}_([a-z][a-z0-9_]*)$/;
-  function lowerFlow(v) {
+  const FLOW_KEEP = 'erFlow';
+  // 블록 나무를 고친다: fn(블록)이 돌려준 값으로 바꾸고(undefined면 그대로), 바뀐 곳만 새로 만든다
+  function mapBlocks(v, fn) {
     if (Array.isArray(v)) {
       let out = null;
-      v.forEach((x, i) => { const y = lowerFlow(x); if (y !== x) (out = out || v.slice())[i] = y; });
+      v.forEach((x, i) => { const y = mapBlocks(x, fn); if (y !== x) (out = out || v.slice())[i] = y; });
       return out || v;
     }
     if (!v || typeof v !== 'object') return v;
-    const m = typeof v.type === 'string' ? FLOW_TYPE.exec(v.type) : null;
-    const isFlow = !!m && Array.isArray(v.params) && typeof v.params[v.params.length - 1] === 'string';
-    const params = lowerFlow(isFlow ? v.params.slice(0, -1) : v.params), statements = lowerFlow(v.statements);
-    if (!isFlow && params === v.params && statements === v.statements) return v;
-    return { ...v, params, statements, type: isFlow ? m[1] : v.type };
+    const params = mapBlocks(v.params, fn), statements = mapBlocks(v.statements, fn);
+    const node = params === v.params && statements === v.statements ? v : { ...v, params, statements };
+    const r = typeof node.type === 'string' ? fn(node) : undefined;
+    return r === undefined ? node : r;
+  }
+  const flowKeep = b => { const k = b[FLOW_KEEP]; return k && typeof k === 'object' && typeof k.as === 'string' && typeof k.mode === 'string' ? k : null; };
+  const flowNative = as => { const m = FLOW_TYPE.exec(as); return m ? m[1] : null; };
+  function lowerFlow(v) {
+    return mapBlocks(v, b => {
+      const m = FLOW_TYPE.exec(b.type);
+      if (!m || !Array.isArray(b.params) || typeof b.params[b.params.length - 1] !== 'string') return undefined;
+      const mode = b.params[b.params.length - 1];
+      const out = { ...b, params: b.params.slice(0, -1), type: m[1] };
+      if (mode !== 'default') out[FLOW_KEEP] = { as: b.type, mode };
+      return out;
+    });
+  }
+  function raiseFlow(v, can) {
+    return mapBlocks(v, b => {
+      const k = flowKeep(b);
+      if (!k && !(FLOW_KEEP in b)) return undefined;
+      const { [FLOW_KEEP]: _drop, ...rest } = b;
+      if (!k || !can || flowNative(k.as) !== b.type || !can(k.as)) return rest;
+      return { ...rest, type: k.as, params: [...(Array.isArray(b.params) ? b.params : []), k.mode] };
+    });
   }
   const portableThreads = (threads, source) => (typeof source !== 'string' || source.includes(FLOW_MARK) ? lowerFlow(threads) : threads);
+  // 그 전용 블록이 없는 화면에서 읽은 조각에는 고른 값이 빠져 있다(엔트리가 모르는 칸을 버림). 방 조각(room)에 있던 고른 값을 같은 id·같은
+  // 순정 블록에 다시 붙인다 — 안 붙이면 그 묶음을 고쳐 보낼 때 고른 값이 지워진다. 전용 블록이 있는 화면은 화면의 값이 맞으므로 붙이지 않는다
+  function keptFlow(room, can) {
+    const out = new Map();
+    if (typeof room !== 'string' || !room.includes('"' + FLOW_KEEP + '"')) return out;
+    let tree;
+    try { tree = JSON.parse(room); } catch { return out; }
+    mapBlocks(Array.isArray(tree) ? tree : tree && tree.content, b => { const k = flowKeep(b); if (k && b.id != null && !(can && can(k.as))) out.set(String(b.id), k); return undefined; });
+    return out;
+  }
+  function reattach(threads, kept) {
+    if (!kept.size) return threads;
+    return mapBlocks(threads, b => {
+      const k = b.id != null && !(FLOW_KEEP in b) ? kept.get(String(b.id)) : null;
+      return k && flowNative(k.as) === b.type ? { ...b, [FLOW_KEEP]: k } : undefined;
+    });
+  }
+  function reattachCode(unit, room, can) {
+    const kept = keptFlow(room, can);
+    if (!kept.size || typeof unit !== 'string') return unit;
+    const t = parseScript(unit);
+    const r = reattach(t, kept);
+    return r === t ? unit : stable(r);
+  }
+  function reattachFunc(unit, room, can) {
+    const kept = keptFlow(room, can);
+    if (!kept.size || typeof unit !== 'string') return unit;
+    let f;
+    try { f = JSON.parse(unit); } catch { return unit; }
+    if (!f || !Array.isArray(f.content)) return unit;
+    const r = reattach(f.content, kept);
+    return r === f.content ? unit : JSON.stringify({ ...f, content: r });
+  }
 
   function canonFunc(f, off) {
     if (!f || typeof f.content !== 'string') return f;
@@ -93,9 +151,9 @@
   function funcUnit(f, off) {
     return JSON.stringify(canonFunc(f, off));
   }
-  function decanonFunc(f, off) {
+  function decanonFunc(f, off, can) {
     if (!f || !Array.isArray(f.content)) return f;
-    return { ...f, content: JSON.stringify(decanonThreads(f.content, off)) };
+    return { ...f, content: JSON.stringify(decanonThreads(f.content, off, can)) };
   }
 
   function itemId(item, i) {
@@ -172,7 +230,7 @@
     return u;
   }
 
-  function unitsToProject(u, offsetOf) {
+  function unitsToProject(u, offsetOf, can) {
     const get = k => (u[k] == null ? null : JSON.parse(u[k]));
     const p = get('meta') || {};
     for (const [field, pre, orderKey] of LISTS) {
@@ -187,10 +245,10 @@
         const item = get(pre + ':' + id);
         if (!item) continue;
         if (pre === 'obj') {
-          item.script = JSON.stringify(decanonThreads(get('code:' + id) || [], offsetOf && offsetOf('obj:' + id)));
+          item.script = JSON.stringify(decanonThreads(get('code:' + id) || [], offsetOf && offsetOf('obj:' + id), can));
           out.push(item);
         } else if (pre === 'func') {
-          out.push(decanonFunc(item, offsetOf && offsetOf('func:' + id)));
+          out.push(decanonFunc(item, offsetOf && offsetOf('func:' + id), can));
         } else {
           out.push(item);
         }
@@ -420,6 +478,6 @@
 
   return {
     LISTS, stable, projectToUnits, unitsToProject, mergeUnit, mergeKeyed, mergeOrder, mergeFields, mergeObject,
-    normalize, canonThreads, decanonThreads, threadKey, objectUnits, globalUnits, funcUnit, decanonFunc, codeUnit, canonPicture,
+    normalize, canonThreads, decanonThreads, threadKey, objectUnits, globalUnits, funcUnit, decanonFunc, codeUnit, canonPicture, reattachCode, reattachFunc,
   };
 });

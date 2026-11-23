@@ -383,8 +383,9 @@
   // 참가자 페이지가 새로 열렸을 때(엔트리가 저장한 작품 주소로 옮김, 새로고침) 같은 방에 다시 들어갈지.
   // 방금 저장한 그 작품(오브젝트가 방 작품과 같음)이나 빈 새 작품일 때만 — 다른 작품을 열었으면 그 작품을 방 작품으로 바꾸지 않는다
   const REJOIN_MS = 90000;
-  // 엔트리루트 시스템 오브젝트는 같은 작품이라도 켠 화면에서 되살릴 때 바뀌므로 사람이 만든 오브젝트만 비교한다
-  const SYSTEM_OBJ = /^ers0o/;
+  // 엔트리루트 시스템 오브젝트는 같은 작품이라도 켠 화면에서 되살릴 때 바뀌므로 사람이 만든 오브젝트만 비교한다.
+  // erfp…(장면마다 숨긴 '화면 갱신' 글상자)는 엔트리루트가 저장할 때 넣어서, 처음 저장한 작품에만 있고 방 작품에는 없다
+  const SYSTEM_OBJ = /^(ers0o|erfp)/;
   function rejoinTarget(mark, { path, objIds, isDefault, now }) {
     if (!mark || typeof mark !== 'object' || typeof mark.code !== 'string' || typeof mark.cid !== 'string') return null;
     if (!(now >= mark.at && now - mark.at < REJOIN_MS)) return null;

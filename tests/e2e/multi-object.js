@@ -110,6 +110,43 @@ const strays = `(() => {
     await Promise.all([A.evalJs(addVar('moVarA')), B.evalJs(addVar('moVarB'))]);
     await Promise.all([A.waitFor(`!!Entry.variableContainer.getVariable('moVarB')`, 15000, 'A가 moVarB 받음'), B.waitFor(`!!Entry.variableContainer.getVariable('moVarA')`, 15000, 'B가 moVarA 받음')]);
     await converged(A, B, '동시에 변수를 더해도 같은 작품(변수 순서 포함)', check);
+
+    // 각 오브젝트의 같은 순서에 서로 다른 묶음을 둔다. 엔트리의 destroyThread는 순서만 저장한다.
+    const prepend = id => `(() => { Entry.do('addThread', [{ id: ${J(id)}, type: 'when_run_button_click', x: 330, y: 450, params: [null] }], 0); return true; })()`;
+    const select = id => `(() => { Entry.do('containerSelectObject', ${J(id)}); return true; })()`;
+    const keys = 'JSON.stringify([Entry.stateManager.undoStack_, Entry.stateManager.redoStack_].map(s => s.map(x => x.id)))';
+    const undo = async () => {
+      await A.evalJs('(() => { document.activeElement?.blur(); document.body.focus(); return true; })()');
+      await A.key('z', 'KeyZ', 90, 2);
+      await sleep(250);
+    };
+    const redo = () => A.evalJs('(() => { Entry.stateManager.redo(); return true; })()');
+    const mine = inObj(o1, 'moUndoA'), theirs = inObj(o2, 'moUndoB');
+    await A.evalJs(show(o1)); await B.evalJs(show(o2));
+    await B.evalJs(prepend('moUndoB'));
+    await A.waitFor(theirs, 15000, 'A가 moUndoB 받음');
+    await A.evalJs(prepend('moUndoA'));
+    await B.waitFor(mine, 15000, 'B가 moUndoA 받음');
+    await A.evalJs(select(o2));
+    const beforeUndo = await A.evalJs(keys);
+    await undo();
+    const safe = await A.evalJs(`${theirs} && ${mine} && ${keys} === ${J(beforeUndo)}`);
+    check('다른 오브젝트에서 Ctrl+Z를 눌러도 남의 묶음과 내 되돌리기 기록이 남음', safe);
+    if (safe) {
+      await A.evalJs(select(o1)); await undo();
+      await B.waitFor(`!(${mine})`, 15000, '원래 화면에서 되돌리기');
+      check('원래 오브젝트에서 되돌리면 내 묶음만 사라짐', await B.evalJs(theirs));
+      await A.evalJs(select(o2));
+      const beforeRedo = await A.evalJs(keys);
+      await redo();
+      check('다른 오브젝트에서 다시 실행해도 내 묶음이 섞이지 않고 기록이 남음',
+        await A.evalJs(`${theirs} && !(${inObj(o2, 'moUndoA')}) && ${keys} === ${J(beforeRedo)}`));
+      await A.evalJs(select(o1)); await redo();
+      await B.waitFor(mine, 15000, '원래 화면에서 다시 실행');
+      check('다시 실행한 뒤 두 사람의 묶음이 원래 오브젝트에만 있음', (await Promise.all([A, B].map(c =>
+        c.evalJs(`${mine} && ${theirs} && !(${inObj(o2, 'moUndoA')}) && !(${inObj(o1, 'moUndoB')})`)))).every(Boolean));
+      await converged(A, B, '되돌리기와 다시 실행 뒤 두 사람과 방 작품이 같음', check);
+    }
   } catch (err) {
     check('시험 진행', false, String(err && err.stack || err).slice(0, 800));
     try { await A?.screenshot(path.join(out, 'fail-A.png')); await B?.screenshot(path.join(out, 'fail-B.png')); } catch { /* 화면 못 찍음 */ }

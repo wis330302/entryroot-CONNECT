@@ -21,8 +21,14 @@ const steps = [
   ['편집 종류별 시험(함수·장면·리스트·소리·글상자·파이선·끊김 등)', ['tests/e2e/surfaces.js']],
   ['참가자가 저장해 페이지가 새로 열린 뒤 같은 방에 다시 들어가기 시험', ['tests/e2e/rejoin-saved.js']],
   ['명령 없이 바꾼 것이 작품을 통째로 다시 불러와도 남는지 시험', ['tests/e2e/reload-keeps-edits.js']],
-  // 엔트리루트는 이 저장소에 없다 — 폴더를 알려 주면(ENTRYROOT_EXT) 켠 사람이 방장일 때와 참가자일 때를 다 본다
-  ...(process.env.ENTRYROOT_EXT ? [['엔트리루트 켠 방장·안 켠 참가자 시험', ['tests/e2e/entryroot.js']], ['안 켠 방장·엔트리루트 켠 참가자 시험', ['tests/e2e/entryroot.js', '--swap']]] : []),
+  // 엔트리루트 폴더를 알려 주면 혼용과 양쪽 사용, 저장 뒤 재입장까지 확인한다.
+  ...(process.env.ENTRYROOT_EXT ? [
+    ['엔트리루트 켠 방장·안 켠 참가자 시험', ['tests/e2e/entryroot.js']],
+    ['안 켠 방장·엔트리루트 켠 참가자 시험', ['tests/e2e/entryroot.js', '--swap']],
+    ['둘 다 엔트리루트를 켰을 때 꾸러미 표시와 끌어 놓기', ['tests/e2e/entryroot-palette.js']],
+    ['카메라부터 쓰고 오브젝트를 더한 뒤 꾸러미 표시와 끌어 놓기', ['tests/e2e/entryroot-palette.js', '--camera-first']],
+    ['둘 다 엔트리루트를 켜고 저장한 작품으로 재입장한 뒤 꾸러미와 편집', ['tests/e2e/entryroot-save-rejoin.js', '--both']],
+  ] : []),
   // 저장본 작품도 이 저장소에 없다 — ENTRYROOT_FIXTURE로 엔트리루트로 저장한 작품 JSON을 알려 주면 두 모양이 섞이지 않는지 본다
   ...(process.env.ENTRYROOT_EXT && process.env.ENTRYROOT_FIXTURE ? ['idle', 'edit', 'off-edit', 'plugin', 'reload'].map(order => [`엔트리루트 저장본을 안 켠 방장이 열고 켠 사람이 참가하는 시험(${order})`, ['tests/e2e/entryroot-saved.js', '--order', order]]) : []),
   // 마지막 seed는 둘이 고치는 도중에 세 번째 사람이 들어온다

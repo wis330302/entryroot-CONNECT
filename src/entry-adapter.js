@@ -5,7 +5,7 @@
   const M = root.ErcMerge;
   const E = () => root.Entry;
 
-  function create({ onLocalChange, onExternalLoad, isOwnUi, log = () => {} }) {
+  function create({ onLocalChange, onExternalLoad, isOwnUi, inRoom = () => false, onHistoryMismatch = () => {}, log = () => {} }) {
     const offsets = new Map();
     // 스크롤한(moveBy) 코드 — 블록 화면에서 내려간 뒤에도 좌표 맞추기(_updatePos)가 남아 있을 수 있다
     const lazyCodes = new Set();
@@ -150,6 +150,30 @@
       return ws && ws.board ? codeKey(ws.board.code) : null;
     }
 
+    // 엔트리는 묶음의 순서만 가지고 현재 화면에서 되돌린다. 화면만 바꾸면 원래 오브젝트의
+    // 기록이 그대로 남는다. 한 번에 실행될 명령을 꺼내기 전에 살펴보고, 기록은 보존한다.
+    function guardHistory(sm, method, stackName) {
+      const original = sm[method];
+      if (typeof original !== 'function') return;
+      sm[method] = function (count) {
+        const stack = this[stackName];
+        if (inRoom() && Array.isArray(stack) && stack.length) {
+          const here = boardKey();
+          let left = method === 'undo' ? count : 0;
+          for (let i = stack.length - 1; i >= 0; i--) {
+            const st = stack[i];
+            if (st.__ercKey && st.__ercKey !== here && BLOCK_CMDS.has(cmdName(st.message))) {
+              onHistoryMismatch(st.__ercKey, method);
+              return;
+            }
+            if (left) left--;
+            if (!left && st.isPass !== true) break;
+          }
+        }
+        return original.apply(this, arguments);
+      };
+    }
+
     // 엔트리 쪽 객체가 다시 만들어질 수 있어(작품 다시 열기 등) 주기적으로 다시 건다
     function ensureHooks() {
       if (!ready()) return false;
@@ -193,6 +217,8 @@
           try { if (st && typeof st === 'object') st.__ercKey = boardKey(); } catch { /* 표시만 못 함 */ }
           return st;
         };
+        guardHistory(sm, 'undo', 'undoStack_');
+        guardHistory(sm, 'redo', 'redoStack_');
         hookedSm = sm;
       }
       if (hookedCce !== e.creationChangedEvent && e.creationChangedEvent) {
@@ -322,7 +348,8 @@
       try { flushLazyPositions(); } catch (err) { log('flush positions', err); }
       const e = E();
       const units = {};
-      const ids = [], fids = [];
+      const ids = [], fids = [], drawers = [];
+      const frame = root[Symbol.for('entryroot.block-data.visible-frame/1')];
       const seen = new Set(), sceneOf = new Map();
       try {
         const objs = e.container.getAllObjects();
@@ -332,7 +359,11 @@
         for (const o of objs) {
           const id = String(o.id);
           if (seen.has(id)) continue;
-          seen.add(id); ids.push(id); sceneOf.set(id, o.scene && o.scene.id != null ? String(o.scene.id) : '');
+          seen.add(id);
+          // 저장본을 열면 엔트리루트가 '화면 갱신'을 장면 끝으로 보낸다. 뒤에 시스템 오브젝트가 더 생겨도 같은 순서로 읽는다.
+          if (id.startsWith('erfp') && frame?.isLiveDrawer?.(o)) drawers.push(id);
+          else ids.push(id);
+          sceneOf.set(id, o.scene && o.scene.id != null ? String(o.scene.id) : '');
           watchCode(o.script, () => dirtyObjs.add(id));
           const offKey = offKeyOf('obj:' + id);
           let c = objCache.get(id);
@@ -378,7 +409,7 @@
         }
       } catch (err) { log('export', err); return null; }
       Object.assign(units, globalsCache.units);
-      units.objOrder = M.stable(byScene(ids, sceneOf));
+      units.objOrder = M.stable(byScene(ids.concat(drawers), sceneOf));
       units.funcOrder = M.stable(fids);
       dirtyObjs.clear(); dirtyFuncs.clear();
       allDirty = false; globalsDirty = false; funcsAllDirty = false;
@@ -865,6 +896,61 @@
     const NO_REPROJECT = { toJSON() { throw new Error('받은 그대로 불러오기'); } };
     const artifactCompiler = () => root[Symbol.for('entryroot.artifact-compiler/1')];
     let holdingSaved = false;
+    // 엔트리루트가 작품을 바꾼 뒤 이미 쓴 플러그인의 함수를 비동기로 다시 준비한다.
+    // 일부 판에서 이때 꾸러미용 정의가 일반 함수 정의로 바뀌며 분류와 끌기 동작이 함께 사라진다.
+    let pendingPalette;
+    async function keepPluginPalette() {
+      const e = E(), menu = e.getMainWS()?.getBlockMenu?.();
+      const packages = menu?.__entryRootPendingPackages, facades = menu?.__entryRootFacadeByBlockType;
+      if (!(packages instanceof Map) || !(facades instanceof Map)) return;
+      const registry = e.variableContainer.functions_;
+      const states = [...packages];
+      if (!states.some(([, s]) => s.functionRegistry && s.functionRegistry !== registry)) return;
+
+      // 연속으로 불러온 경우에도 같은 꾸러미에서 마지막으로 정상인 정의만 보존한다.
+      const saved = pendingPalette?.facades === facades ? pendingPalette.saved : new Map();
+      for (const [type, config] of facades) {
+        const schema = e.block[type];
+        if (type.startsWith('func_') && schema?.__entryRootNativeFacade && schema.__entryRootFirstUseHandler &&
+            schema.isFor?.includes('category_' + config.category)) saved.set(type, { schema, config });
+      }
+      if (!saved.size) return;
+      const isCurrent = artifactCompiler()?.watchProject?.();
+      const job = { facades, saved };
+      pendingPalette = job;
+      try {
+        // 정상 표시 중에도 서명이 비는 경우가 있어 실제 메뉴와 패키지, 현재 작품의 함수 목록을 확인한다.
+        const deadline = Date.now() + 60000;
+        for (let delay = 0; ; delay = Math.min(delay * 2 || 40, 500)) {
+          await new Promise(resolve => setTimeout(resolve, delay));
+          if (pendingPalette !== job || holdingSaved || (isCurrent && !isCurrent()) || E() !== e ||
+              e.variableContainer.functions_ !== registry || e.getMainWS()?.getBlockMenu?.() !== menu ||
+              menu.__entryRootPendingPackages !== packages || menu.__entryRootFacadeByBlockType !== facades ||
+              states.some(([id, s]) => packages.get(id) !== s)) return;
+          if (states.every(([, s]) => s.functionRegistry === registry)) break;
+          if (Date.now() >= deadline) { log('엔트리루트 꾸러미 준비 지연'); return; }
+        }
+        let redraw = false, restored = 0;
+        for (const [type, { schema, config }] of saved) {
+          if (facades.get(type) !== config || !schema.isFor?.includes('category_' + config.category)) continue;
+          const current = e.block[type];
+          // 작품에 들어간 실제 함수나 새로 등록한 표시 정의는 바꾸지 않는다.
+          if (!current || current === schema || registry[type.slice(5)] || current.__entryRootNativeFacade ||
+              current.isFor?.length || current.__entryRootFirstUseHandler || !schema.__entryRootFirstUseHandler) continue;
+          e.block[type] = schema;
+          if (config.category === menu.lastSelector) redraw = true;
+          restored++;
+        }
+        if (restored) log('엔트리루트 꾸러미 정의 복원', restored);
+        if (redraw) menu.align();
+      } finally {
+        if (pendingPalette === job) pendingPalette = null;
+      }
+    }
+    function loadForEditing(p) {
+      E().loadProject(p);
+      keepPluginPalette().catch(err => log('엔트리루트 꾸러미 복원 실패', err));
+    }
     function loadAsReceived(p) {
       const compiler = artifactCompiler();
       if (compiler && typeof compiler.loadVerbatim === 'function') compiler.loadVerbatim(p);
@@ -878,7 +964,7 @@
       if (!artifactCompiler()) { e.loadProject(p); return; }
       if (holdingSaved || isSavedForm(p)) { loadAsReceived(p); return; }
       // 판이 같으면 그대로 불러와 플러그인 블록으로 보인다. 옛 판 올리기는 작품을 열어 봐야 알 수 있고, 판이 바뀌면 이름의 지문이 바뀌어 id로 드러난다
-      e.loadProject(p);
+      loadForEditing(p);
       if (keptShape(p)) return;
       e.clearProject();
       loadAsReceived(p);
@@ -897,7 +983,7 @@
         // 엔트리는 빈 화면을 false로 내보내고, 그걸 불러오면 기본 작품이 열린다
         if (!p) return false;
         e.clearProject();
-        e.loadProject(p);
+        loadForEditing(p);
         if (pid !== undefined) e.projectId = pid;
         restoreView(view);
         markAll(); funcsAllDirty = true;

@@ -301,3 +301,175 @@ test('멈춘 뒤 켠 사람 화면이 편집 모양으로 바뀌면 다시 이�
   assert.equal(ch['var:erinfo'].m, null, '저장 모양 표시는 지워야 함');
   assert.equal(c.paused, false);
 });
+
+// 합작 어댑터가 실제로 부르는 loadAll로 작품을 교체한다. 엔트리루트의 후속 작업은
+// 함수 목록 교체와 꾸러미 정의 교체를 따로 진행해, 두 번째 불러오기와도 겹칠 수 있게 한다.
+function paletteEditor() {
+  const vm = require('node:vm');
+  const fs = require('node:fs');
+  const timers = [];
+  const registry = { functions_: {} }, state = { functionRegistry: registry.functions_ };
+  const category = 'erplugin_test', type = 'func_ers0test';
+  const schema = () => ({ __entryRootNativeFacade: {}, __entryRootFirstUseHandler() {}, isFor: ['category_' + category] });
+  const menu = {
+    __entryRootPendingPackages: new Map([['test', state]]),
+    __entryRootFacadeByBlockType: new Map([[type, { category }]]),
+    __entryRootPresentationSignature: 'test',
+    lastSelector: category, draws: 0, align() { this.draws++; },
+  };
+  const original = schema();
+  const entry = {
+    block: { [type]: original }, variableContainer: registry,
+    getMainWS: () => ({ getBlockMenu: () => menu }), playground: {},
+    container: { getAllObjects: () => [] }, scene: { getScenes: () => [] },
+    exportProject: () => false, clearProject() { registry.functions_ = {}; }, loadProject() {},
+  };
+  const page = { Entry: entry, ErcMerge: M, Map, setTimeout: fn => timers.push(fn), addEventListener() {} };
+  page.window = page.self = page;
+  page[Symbol.for('entryroot.artifact-compiler/1')] = {};
+  vm.runInNewContext(fs.readFileSync(require.resolve('../../src/entry-adapter.js'), 'utf8'), page);
+  const adapter = page.ErcEntry.create({});
+  const load = () => adapter.loadAll(M.projectToUnits({ objects: [], scenes: [] }), { fresh: true });
+  const tick = async () => { for (const fn of timers.splice(0)) fn(); await Promise.resolve(); };
+  return { load, tick, timers, entry, menu, registry, state, type, original, schema, page, adapter };
+}
+
+test('합작 도중에만 다른 화면의 블록 기록이 섞인 일괄 되돌리기와 다시 실행을 멈춘다', () => {
+  const { page, entry } = paletteEditor();
+  let room = true;
+  const blocked = [];
+  const board = { code: { object: { id: 'first' } } };
+  const sm = {
+    undoStack_: [], redoStack_: [],
+    addCommand(message) { return { message }; },
+    undo(count) { assert.equal(this, sm); return count || 'undo'; },
+    redo() { return 'redo'; },
+  };
+  Object.assign(entry, {
+    engine: {}, Code: class {}, stateManager: sm, getMainWS: () => ({ board }),
+    STATIC: { COMMAND_TYPES: { addThread: 101, destroyThread: 102, variableSetName: 301 } },
+  });
+  const adapter = page.ErcEntry.create({
+    inRoom: () => room, onHistoryMismatch: (key, method) => blocked.push([key, method]),
+  });
+  adapter.ensureHooks();
+  adapter.ensureHooks();
+  const block = sm.addCommand(101);
+  const global = sm.addCommand(301);
+  sm.undoStack_.push(block, global);
+  sm.redoStack_.push(sm.addCommand(102));
+  board.code.object.id = 'other';
+  assert.equal(sm.undo(), 'undo'); // 맨 위 한 건은 변수 이름
+  assert.equal(sm.undo(2), undefined);
+  global.isPass = true;
+  assert.equal(sm.undo(), undefined);
+  assert.equal(sm.redo(), undefined);
+  assert.deepEqual(blocked, [['obj:first', 'undo'], ['obj:first', 'undo'], ['obj:first', 'redo']]);
+  assert.deepEqual(sm.undoStack_, [block, global]);
+  board.code.object.id = 'first';
+  assert.equal(sm.undo(2), 2);
+  assert.equal(sm.redo(), 'redo');
+  room = false;
+  board.code.object.id = 'other';
+  assert.equal(sm.undo(), 'undo');
+  assert.equal(sm.redo(), 'redo');
+  assert.equal(blocked.length, 3);
+});
+
+test('저장본에 플러그인을 더해도 엔트리루트의 화면 갱신 글상자만 각 장면 끝에 둔다', () => {
+  const { page, entry, adapter } = paletteEditor();
+  const obj = (id, scene) => ({ id, scene: { id: scene }, toJSON: () => ({ id, scene, script: '[]' }) });
+  const objects = [obj('b001', 'sc02'), obj('erfpsc01', 'sc01'), obj('erfpsc02', 'sc02'),
+    obj('u002', 'sc01'), obj('u001', 'sc01'), obj('ers0onew', 'sc02'), obj('erfp', 'sc01')];
+  Object.assign(entry, { engine: {}, Code: {}, stateManager: {}, exportProject: () => ({}) });
+  entry.scene.getScenes = () => [{ id: 'sc01' }, { id: 'sc02' }];
+  entry.container.getAllObjects = () => objects;
+  const order = () => JSON.parse(adapter.exportUnits().objOrder);
+  assert.deepEqual(order(), ['erfpsc01', 'u002', 'u001', 'erfp', 'b001', 'erfpsc02', 'ers0onew']);
+  page[Symbol.for('entryroot.block-data.visible-frame/1')] = {
+    isLiveDrawer: o => o === objects[1] || o === objects[2],
+  };
+  assert.deepEqual(order(), ['u002', 'u001', 'erfp', 'erfpsc01', 'b001', 'ers0onew', 'erfpsc02']);
+  assert.equal(objects[1].id, 'erfpsc01');
+});
+
+test('엔트리루트가 방 작품의 함수를 준비한 뒤에만 꾸러미의 분류와 끌기를 함께 복원한다', async () => {
+  const { load, tick, timers, entry, menu, registry, state, type, original } = paletteEditor();
+  load();
+  const temporary = entry.block[type] = {};
+  await tick();
+  assert.equal(entry.block[type], temporary);
+  state.functionRegistry = registry.functions_;
+  await tick();
+  assert.equal(entry.block[type], original);
+  assert.equal(menu.draws, 1);
+  assert.equal(timers.length, 0);
+  assert.deepEqual(registry.functions_, {});
+});
+
+test('다른 작품을 열거나 준비 시간이 끝나면 이전 꾸러미를 덮어쓰지 않고 대기를 마친다', async () => {
+  for (const reason of ['project', 'timeout']) {
+    const { page, load, tick, timers, entry, menu, registry, state, type } = paletteEditor();
+    let now = 0, current = true;
+    page.Date = { now: () => now };
+    page[Symbol.for('entryroot.artifact-compiler/1')].watchProject = () => () => current;
+    load();
+    const changed = entry.block[type] = {};
+    await tick();
+    assert.equal(timers.length, 1);
+    if (reason === 'project') {
+      current = false;
+      state.functionRegistry = registry.functions_;
+    } else now += 60001;
+    await tick();
+    assert.equal(entry.block[type], changed, reason);
+    assert.equal(menu.draws, 0, reason);
+    assert.equal(timers.length, 0, reason);
+  }
+});
+
+test('플러그인을 다시 표시한 뒤 서명이 비어 있어도 같은 꾸러미의 블록을 보존한다', async () => {
+  const { load, tick, entry, menu, registry, state, type, original } = paletteEditor();
+  menu.__entryRootPresentationSignature = null;
+  load();
+  state.functionRegistry = registry.functions_;
+  entry.block[type] = {};
+  await tick();
+  assert.equal(entry.block[type], original);
+  assert.equal(menu.draws, 1);
+});
+
+test('연속으로 방 작품을 불러오면 마지막 작품만 복원하고 다른 카테고리 화면은 그대로 둔다', async () => {
+  const { load, tick, entry, menu, registry, state, type, original } = paletteEditor();
+  load();
+  entry.block[type] = {};
+  load();
+  menu.lastSelector = 'moving';
+  state.functionRegistry = registry.functions_;
+  await tick();
+  assert.equal(entry.block[type], original);
+  assert.equal(menu.draws, 0);
+});
+
+test('작품 함수, 교체된 팔레트, 새 표시 정의, 다른 작품을 이전 정의로 덮지 않는다', async () => {
+  for (const change of ['function', 'packages', 'facades', 'schema', 'project', 'removed', 'category', 'package', 'facade', 'uninstall']) {
+    const { load, tick, timers, entry, menu, registry, state, type, schema } = paletteEditor();
+    load();
+    const changed = entry.block[type] = {};
+    state.functionRegistry = registry.functions_;
+    if (change === 'function') registry.functions_[type.slice(5)] = {};
+    if (change === 'packages') menu.__entryRootPendingPackages = new Map();
+    if (change === 'facades') menu.__entryRootFacadeByBlockType = new Map();
+    if (change === 'package') menu.__entryRootPendingPackages.set('test', { ...state });
+    if (change === 'facade') menu.__entryRootFacadeByBlockType.set(type, { category: 'erplugin_test' });
+    if (change === 'uninstall') menu.__entryRootFacadeByBlockType.delete(type);
+    if (change === 'schema') Object.assign(changed, schema());
+    if (change === 'project') entry.clearProject();
+    if (change === 'removed') delete entry.block[type];
+    if (change === 'category') changed.isFor = ['category_func'];
+    await tick();
+    assert.equal(entry.block[type], change === 'removed' ? undefined : changed, change);
+    assert.equal(menu.draws, 0, change);
+    assert.equal(timers.length, 0, change);
+  }
+});

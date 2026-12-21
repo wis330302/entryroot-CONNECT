@@ -5,7 +5,7 @@
   root.__entryHapjakLoaded = true;
 
   const { ErcSync: Sync, ErcEntry, ErcNet: Net, ErcUi, ErcMerge: M } = root;
-  const VERSION = '0.2.7';
+  const VERSION = '0.2.8';
   // 안 될 때 사용자가 "문제 기록 복사"로 붙여 넣을 수 있게 최근 기록을 모아 둔다(작품 내용은 넣지 않음)
   const diagLog = [];
   const remember = line => { diagLog.push(new Date().toTimeString().slice(0, 8) + ' ' + line); if (diagLog.length > 80) diagLog.shift(); };
@@ -27,7 +27,15 @@
   const ui = ErcUi.create({ onHost, onJoin, onLeave, version: VERSION, diagnostics });
   const uiToast = ui.toast;
   ui.toast = (text, kind, ms) => { remember('알림 ' + text); return uiToast(text, kind, ms); };
-  const adapter = ErcEntry.create({ onLocalChange: kick, onExternalLoad, isOwnUi: n => ui.isOwn(n), log });
+  const adapter = ErcEntry.create({
+    onLocalChange: kick, onExternalLoad, isOwnUi: n => ui.isOwn(n), log,
+    inRoom: () => S.mode === 'room',
+    onHistoryMismatch(key, method) {
+      const name = key.startsWith('obj:') && adapter.objectName(key.slice(4));
+      const target = name ? `‘${name}’ 오브젝트` : '원래 편집하던 블록 화면';
+      ui.toast(`다른 곳의 블록을 바꾸지 않도록 멈췄어요. ${target}에서 ${method === 'undo' ? '되돌리기를' : '다시 실행을'} 해 주세요.`, 'warn', 6000);
+    },
+  });
 
   function render() {
     const st = client ? client.status() : {};

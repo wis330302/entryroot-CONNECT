@@ -6,7 +6,8 @@
 //   --both: 방장도 엔트리루트를 켬
 const fs = require('fs'), path = require('path');
 const { launch, openEntry, closeGuide, sleep } = require('./chrome');
-const { checker, converged, openRoom, dropPluginBlock } = require('./room');
+const { checker, converged, openRoom, uiClick } = require('./room');
+const { categories, paletteReady, functionsReady, paletteChecks } = require('./entryroot-ui');
 
 const arg = (name, def) => { const i = process.argv.indexOf('--' + name); return i < 0 ? def : process.argv[i + 1]; };
 const ext = path.resolve(arg('ext', path.resolve(__dirname, '..', '..')));
@@ -22,10 +23,8 @@ const { results, check } = checker();
 const J = JSON.stringify;
 const ready = '!!(window.Entry && Entry.playground && Entry.getMainWS && Entry.getMainWS() && window.__entryHapjak && Entry.container.getAllObjects().length)';
 const liveHasFlow = `JSON.stringify(Entry.playground.object.script.toJSON()).includes('entryroot_flow_')`;
-const blockCount = `Entry.playground.object.script.getBlockList().length`;
+const { inspect, place } = paletteChecks(out, check);
 const compilerFacts = `(() => { const c = window[Symbol.for('entryroot.artifact-compiler/1')]; try { return c && c.facts ? { holdingVerbatim: c.facts().holdingVerbatim, installed: c.facts().installed } : null; } catch (e) { return String(e); } })()`;
-// 꾸러미의 플러그인 블록이 가리키는 함수가 지금 작품에 있는가
-const paletteRefs = `(() => { const m = Entry.getMainWS().getBlockMenu(); const r = {}; for (const el of document.querySelectorAll('[id^="entryCategoryerplugin_"]')) { const c = el.id.slice('entryCategory'.length); let ts = []; try { ts = m.code.getThreadsByCategory(c); } catch {} r[el.textContent.trim().slice(0, 10)] = ts.slice(0, 40).map(t => { const b = t.getFirstBlock(); const f = /^func_(.+)$/.exec(b && b.type || ''); return { type: b && b.type, def: !!(b && Entry.block[b.type]), fn: f ? !!Entry.variableContainer.functions_[f[1]] : null }; }); } return r; })()`;
 // 엔트리루트 앱의 저장 표시를 켠 채 내보내면 저장 버튼을 눌렀을 때와 같은 변환을 거친다
 const appOf = `const input = [...document.querySelectorAll('input[type="file"][accept=".ent"]')].find(i => Object.keys(i).some(k => k.startsWith('__reactFiber$')));
   const key = input && Object.keys(input).find(k => k.startsWith('__reactFiber$'));
@@ -37,28 +36,6 @@ const savedArtifact = `(() => {
   if (app) app.isSaving = true;
   try { return JSON.stringify(Entry.exportProject()); } finally { if (app) app.isSaving = had; }
 })()`;
-
-async function usePlugin(A, category, x, y) {
-  const n0 = await A.evalJs('Object.keys(Entry.variableContainer.functions_).length');
-  for (let i = 0; i < 3; i++) {
-    await closeGuide(A);
-    await dropPluginBlock(A, category, x, y);
-    const done = await A.waitFor(`Object.keys(Entry.variableContainer.functions_).length > ${n0}`, 12000, category + ' 첫 사용').then(() => true, () => false);
-    if (done) return;
-  }
-  throw Error('플러그인 블록을 놓지 못함: ' + category);
-}
-// 꾸러미에서 끌어 놓아 지금 오브젝트에 블록이 늘어나는가(안내창이 끌기를 가로채면 다시)
-async function dropLands(G, y) {
-  for (let i = 0; i < 2; i++) {
-    await closeGuide(G);
-    const n0 = await G.evalJs(blockCount);
-    const type = await dropPluginBlock(G, '물리', 900, y).catch(e => 'ERR ' + e.message.slice(0, 120));
-    const ok = await G.waitFor(`${blockCount} > ${n0}`, 8000, '블록 놓임').then(() => true, () => false);
-    if (ok) return { ok, type };
-    if (i === 1) return { ok, type };
-  }
-}
 
 (async () => {
   let A, B;
@@ -72,11 +49,14 @@ async function dropLands(G, y) {
     const flowReady = await B.waitFor(liveHasFlow, 60000, '엔트리루트 전용 블록').then(() => true, () => false);
     check('엔트리루트가 켜짐(시험 조건)', flowReady);
     if (!flowReady) return;
+    await B.waitFor(paletteReady, 60000, '엔트리루트 준비');
+    const expected = await B.evalJs(categories);
     await openRoom(A, B);
-    await usePlugin(B, '물리', 900, 240);
+    await uiClick(B, '.fab');
+    await place(B, A, '물리', 240);
     await converged(A, B, '플러그인 첫 사용 뒤 같은 작품', check, 60000);
-    const before = await dropLands(B, 360);
-    check('저장 전: 꾸러미의 플러그인 블록을 끌어 놓을 수 있음(대조)', before.ok, J(before));
+    await inspect(B, expected, '저장 전');
+    await place(B, A, '물리', 360);
     await converged(A, B, '저장 전 같은 작품', check, 60000);
 
     // 진짜 저장은 몇 초 걸리고 그동안 엔트리 앱의 저장 표시가 켜져 있다 — 그사이 합작이 읽은 조각이 방에 저장 모양으로 섞이지 않아야 한다
@@ -123,12 +103,10 @@ async function dropLands(G, y) {
     if (!back) return;
     await sleep(6000); await closeGuide(B);
     console.log('  엔트리루트 상태', J(await B.evalJs(compilerFacts)), '· 합작', J(await B.evalJs('__entryHapjak.status().client')));
-    const refs = await B.evalJs(paletteRefs);
-    fs.writeFileSync(path.join(out, 'palette.json'), J(refs, null, 2));
-    const broken = Object.values(refs).flat().filter(r => r.fn === false || !r.def);
-    check('다시 들어온 뒤 꾸러미의 플러그인 블록이 가리키는 함수가 다 있음', broken.length === 0, J(broken.slice(0, 5)));
-    const after = await dropLands(B, 480);
-    check('다시 들어온 뒤: 꾸러미의 플러그인 블록을 끌어 놓을 수 있음', after.ok, J(after));
+    await B.waitFor(functionsReady, 30000, '재입장 뒤 현재 작품 함수 준비');
+    if (!(await B.evalJs(`document.getElementById('entry-hapjak-root').shadowRoot.querySelector('.panel').hidden`))) await uiClick(B, '.fab');
+    await inspect(B, expected, '재입장 후');
+    await place(B, A, '물리', 480);
     await converged(A, B, '다시 들어온 뒤 같은 작품', check, 60000);
   } catch (err) {
     check('시험 진행', false, String(err && err.stack || err).slice(0, 800));

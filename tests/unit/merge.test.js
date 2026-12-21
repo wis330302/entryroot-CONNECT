@@ -3,6 +3,31 @@ const assert = require('node:assert/strict');
 const M = require('../../src/merge.js');
 
 const S = M.stable;
+
+// 방의 물리 표는 행 배열로 오고, 순정 엔트리에서는 각 행에 임의 키를 붙여 내보낸다.
+test('엔트리루트 표는 행 키와 중복된 원본, 각자 열린 작품 주소가 달라도 같은 조각이다', () => {
+  const id = 'ers0sfe696b9d5d854dc962e09833000h';
+  const data = [[-0.5, 0.5, 0], ['count', 0, '']];
+  const table = { id, fields: ['1', '2', '3'], isCloud: false, data, origin: [], chart: [] };
+  const local = { ...table, project: 'local', data: data.map((value, i) => ({ key: 'row' + i, value })), origin: data };
+  const unit = t => M.projectToUnits({ tables: [t] })['table:' + t.id];
+  const before = JSON.stringify(local);
+  assert.equal(unit(local), unit(table));
+  assert.equal(unit({ ...table, project: 'other' }), unit(table));
+  assert.equal(JSON.stringify(local), before);
+  assert.deepEqual(M.unitsToProject(M.globalUnits({ tables: [local] })).tables, [table]);
+
+  const changed = [[-0.5, 0.5, 1], data[1]];
+  for (const patch of [{ data: changed }, { origin: changed }, { data: data.slice().reverse() },
+    { fields: ['a', '2', '3'] }, { chart: [{ x: 1 }] }]) {
+    assert.notEqual(unit({ ...local, ...patch }), unit(table));
+  }
+  // 개인 표·공유 표·별도 정보가 든 행은 그대로 둔다.
+  for (const t of [{ ...local, id: 'personal' }, { ...local, isCloud: true },
+    { ...local, data: [{ ...local.data[0], extra: 12 }, local.data[1]] }]) {
+    assert.deepEqual(JSON.parse(unit(t)), t);
+  }
+});
 const blk = (id, type = 'move_x', extra = {}) => ({ id, type, x: 0, y: 0, params: [], statements: [], ...extra });
 const thread = (id, x, y, ...rest) => [{ ...blk(id, 'when_run_button_click'), x, y }, ...rest];
 

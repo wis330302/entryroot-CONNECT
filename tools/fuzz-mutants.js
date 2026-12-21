@@ -39,6 +39,13 @@ const MUTANTS = [
   ['flow-keep', 'src/merge.js', "if (mode !== 'default') out[FLOW_KEEP] = { as: b.type, mode };", '', '고른 값(시간 속도 등)이 방에 안 남아 다시 들어오면 기본으로 돌아감', 'merge'],
   ['flow-raise', 'src/merge.js', "if (!k || !can || flowNative(k.as) !== b.type || !can(k.as)) return rest;", 'return rest;', '켠 사람이 받은 블록이 고른 값 없이 순정으로 들어감', 'merge'],
   ['flow-reattach', 'src/merge.js', "return r === t ? unit : stable(r);", 'return unit;', '안 켠 사람이 그 묶음을 고치면 고른 값이 지워짐', 'merge'],
+  ['palette-restore', 'src/entry-adapter.js', 'e.block[type] = schema;', '', '작품 교체 뒤 팔레트의 분류와 끌기가 사라짐', 'regression'],
+  ['palette-redraw', 'src/entry-adapter.js', 'if (redraw) menu.align();', '', '열려 있는 카테고리를 다시 그리지 않음', 'regression'],
+  ['palette-owner', 'src/entry-adapter.js', 'facades.get(type) !== config || ', '', '제거한 플러그인의 블록 정의가 되살아남', 'regression'],
+  ['palette-next', 'src/entry-adapter.js', 'pendingPalette?.facades === facades ? pendingPalette.saved : new Map()', 'new Map()', '두 번 연달아 작품을 받으면 원래 정의를 잃음', 'regression'],
+  ['frame-order', 'src/entry-adapter.js', 'ids.concat(drawers)', 'drawers.concat(ids)', '저장본을 열고 플러그인을 더하면 화면 갱신 글상자의 순서가 달라짐', 'regression'],
+  ['plugin-table', 'src/merge.js', 'stable(canonTable(item))', 'stable(item)', '엔트리가 붙인 행 키만 달라도 표가 바뀐 것으로 보임', 'merge'],
+  ['history-board', 'src/entry-adapter.js', 'st.__ercKey !== here', 'false', '오브젝트를 옮기면 같은 순서의 남의 묶음을 되돌림', 'regression'],
 ];
 // 시험 이름 → 그 시험을 돌리는 인자(e2e는 --ext 돌연변이 폴더를 붙인다. 엔트리 없는 시험은 돌연변이 폴더 안에서 돈다)
 const TESTS = {
@@ -46,6 +53,7 @@ const TESTS = {
   surfaces: ['tests/e2e/surfaces.js', '--only', 'textbox,timerAnswer,reorder,python,scene'],
   rejoin: ['tests/e2e/surfaces.js', '--only', 'rejoin'],
   unit: ['--test', 'tests/unit/sync.test.js'], merge: ['--test', 'tests/unit/merge.test.js'],
+  regression: ['--test', 'tests/unit/regression.test.js'],
 };
 const testRun = (test, dir) => (TESTS[test][0] === '--test' ? { args: TESTS[test], cwd: dir } : { args: [...TESTS[test], '--ext', dir], cwd: root });
 

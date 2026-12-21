@@ -66,6 +66,23 @@
     return v;
   }
 
+  // 물리 플러그인의 로컬 표를 순정 엔트리에 불러오면 dmetTable이 행 키와 원본 사본을 만든다.
+  // DataTableSource.toJSON의 project도 각자 연 페이지의 id다. 방에는 같은 행을 같은 모양으로 보낸다.
+  function canonTable(t) {
+    if (!/^ers0s[0-9a-f]{24}[0-9a-z]{4}$/.test(t.id) || t.isCloud !== false ||
+        !Array.isArray(t.data) || !Array.isArray(t.fields)) return t;
+    const data = [];
+    for (const row of t.data) {
+      const cells = Array.isArray(row) ? row :
+        row && typeof row.key === 'string' && Object.keys(row).length === 2 && row.value;
+      if (!Array.isArray(cells) || cells.length !== t.fields.length) return t;
+      data.push(cells);
+    }
+    const { project, ...table } = t;
+    if (t.origin?.length && stable(t.origin) === stable(data)) table.origin = [];
+    return { ...table, data };
+  }
+
   // 엔트리루트는 순정 블록을 화면에서만 전용 블록(entryroot_flow_<hex>_<순정 이름>)으로 바꿔 보여 주고 저장할 때 되돌린다.
   // 편집기를 직접 읽으면 전용 블록이 그대로 나오는데, 엔트리루트가 없는 사람의 엔트리는 모르는 블록에서 불러오기가 끊긴다.
   // "기본"(맨 끝 값 default)은 순정 블록과 동작이 같으므로 저장본과 같은 모양으로 되돌린다.
@@ -221,6 +238,8 @@
           u['func:' + id] = funcUnit(item, offsetOf && offsetOf('func:' + id));
         } else if (pre === 'var') {
           u['var:' + id] = stable(canonVar(item));
+        } else if (pre === 'table') {
+          u['table:' + id] = stable(canonTable(item));
         } else {
           u[pre + ':' + id] = stable(item);
         }
